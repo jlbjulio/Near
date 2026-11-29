@@ -13,7 +13,7 @@ Your AirPods, with their full controls, on Windows. A small, free companion that
 - **Noise control.** Switch between Noise Cancellation, Transparency, Adaptive, and Off from the tray, the window, or a hotkey.
 - **Exact battery.** Left, right, and case levels to the percent, with charging indicators and a tray percentage.
 - **A popup when you open the case.** A clean battery view that fades away on its own.
-- **Your AirPods as a clear mic.** Use them as a microphone in any app, with noise suppression that keeps your voice and drops the room.
+- **Your AirPods as a clear mic.** Use them as a microphone in any app, with noise suppression that keeps your voice and drops the room. Mute it with a hotkey, and test how you sound.
 - **Sound that follows you.** Put your AirPods in and the sound moves to them; take them out and it goes back to your speakers. SteelSeries Sonar and other mixers keep their routes.
 - **Automatic pause.** Remove an earbud and your music pauses; put it back and it resumes.
 - **Conversation Awareness.** Start talking and your media gets quieter; stop and it comes back.
@@ -27,6 +27,7 @@ Your AirPods, with their full controls, on Windows. A small, free companion that
 - **Quiet while you play or watch.** No popups while a full-screen game, video, or presentation is open.
 - **In your language.** 54 languages, light or dark, with your Windows accent color if you like.
 - **Ready at startup**, if you turn on Start with Windows.
+- **Updates in one click.** Near downloads the new version, checks it, and installs it.
 
 ### Get started
 
@@ -40,6 +41,6 @@ Windows 10 (version 2004 or later) or Windows 11, x64, with a USB Bluetooth adap
 
 ### Free and local
 
-Near is open source under the GPL-3.0 license. No account, subscription, or telemetry: everything stays on your PC, and the only thing Near asks the internet is whether a new version is out. See [third-party notices](THIRD-PARTY-NOTICES.md) for library credits.
+Near is open source under the GPL-3.0 license. No account, subscription, or telemetry: everything stays on your PC, and the only thing Near asks the internet is whether a new version is out, and it downloads one only when you choose to update. See [third-party notices](THIRD-PARTY-NOTICES.md) for library credits.
 
 AirPods is a trademark of Apple Inc. Near is an independent project.

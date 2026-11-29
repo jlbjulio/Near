@@ -1,51 +1,47 @@
-## Near 2.0.0
+## Near 2.1.0
 
-**Your AirPods, with their full controls, on Windows.**
+**Faster to start, easier to update, and a better mic.**
 
-Near 2.0 is a new Near, rebuilt from the ground up. It talks to your AirPods the way an iPhone does, so the controls you are used to finally work on your PC, from a small window and the system tray.
+### New
 
-### Control
+- **One-click updates:** when a new version is out, Near downloads it, checks that it really comes from Near, and installs it. You only confirm the Windows prompt.
+- **Windows notifications** for the things that need you, with buttons like Reconnect or Try again. What you missed while Near was hidden waits for you when you open it.
+- **Mute your mic with a hotkey** (Win+Alt+M). Near shows when the mic is muted, even if you muted it somewhere else.
+- **Mic test:** record five seconds and hear how you sound with your noise suppression mode.
+- **Adaptive Audio level:** choose how much of the sound around you Adaptive lets through.
+- **The noise mode in the tray tooltip.**
 
-- **Noise control:** Noise Cancellation, Transparency, Adaptive, and Off, from the tray, the window, or a hotkey.
-- **Stem controls:** choose what a press and a hold do, and set keyboard shortcuts for noise modes and more.
-- **Conversation Awareness:** your media gets quieter while you talk.
-- **Hearing Aid, Media Assist, and heart rate** on the AirPods that offer them.
+### Better
 
-### Listen
+- **Starts sooner after you sign in**, and Bluetooth is ready sooner after the PC boots.
+- **A lighter default mic model** that keeps up on more PCs. Near times each model on your PC before using it, steps down when one is too heavy, and switches without a click in your voice.
+- **Sound comes back on its own** in more cases: after the Windows audio service restarts, and when your AirPods' stereo output goes missing.
+- **Quieter on battery:** Near no longer keeps Windows' timer at full speed while it waits.
+- **Disconnect acts on the pair you chose**, also when you have more than one.
+- **The keep-alive for low latency** now plays only on your AirPods, never on your speakers.
+- **Closes cleanly** when you sign out, shut down, or update, and gives your volume back.
+- **Easier with a screen reader and the keyboard:** Narrator reads Near's popups, and high contrast and "Always show scrollbars" are respected.
 
-- **Exact battery** for left, right, and case, to the percent, with charging indicators and a tray percentage.
-- **A popup when you open the case** nearby, which fades away on its own and stays hidden during full-screen games, videos, and presentations.
-- **Automatic pause** when you take an earbud out, and resume when you put it back.
-- **Sound that follows you:** it moves to your AirPods when you put them in and back to your speakers when you take them out. SteelSeries Sonar and other mixers keep their routes.
-- **Low latency** for games and video, and a **mixer** that plays other inputs and outputs through your AirPods.
-- **Sound comes back on its own** when your AirPods reconnect silent after you walk out of range, or after you switch away from their mic.
+### Safer
 
-### Talk
-
-- **Your AirPods as a clear mic** in any app, including through SteelSeries Sonar.
-- **Noise suppression modes** that keep your voice and drop the room. If a mode is too heavy for your PC, Near steps down to a lighter one by itself.
-
-### Everyday
-
-- **Connects for you** when you take an earbud out of the case near this PC, and never pulls your AirPods away from your phone afterwards.
-- **More than one pair?** Near follows the one Windows plays on.
-- **Low battery alerts**, also for Samsung Galaxy Buds and other Bluetooth headphones that report their battery.
-- **54 languages**, light or dark, with your Windows accent color if you like.
-- **Update notes:** Near tells you when a new version is out.
+- Near never sends your Bluetooth chip vendor commands that could change it.
+- Uninstalling stops before removing anything if Windows' Bluetooth driver can't come back, so you always keep a working adapter. It also asks whether to keep your settings.
+- The setup checks for the WebView2 runtime and the USB drivers before it touches anything, and puts Windows' Bluetooth back if the install fails.
+- Logs no longer keep pairing details.
 
 ### Install
 
-1. Download **Near-2.0.0-setup.exe** and run it. It installs Near, its Bluetooth service, and the usbip-win2 USB drivers it needs.
+1. Download **Near-2.1.0-setup.exe** and run it. It installs Near, its Bluetooth service, and the usbip-win2 USB drivers it needs.
 2. Pair your AirPods once in **Windows Bluetooth settings**, then open Near from the Start menu.
 
-**Coming from Near 1.x?** The new Near keeps your settings and its Start with Windows entry, and closes the old one when it starts. You can delete the old Near.exe afterwards.
+**Coming from Near 2.0?** Run the new setup; it keeps your settings. From now on Near updates itself.
 
-**Updating later:** run the new setup; it keeps your settings. **Removing Near:** uninstall it from **Settings > Apps**; your Bluetooth adapter goes back to Windows' own driver.
+**Removing Near:** uninstall it from **Settings > Apps**; your Bluetooth adapter goes back to Windows' own driver.
 
-**Prefer the ZIP?** Install [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases), extract **Near-2.0.0-windows-x64.zip** to `C:\Program Files\Near`, and run `.\NearService.exe --install` there as administrator. The service runs from that folder, so keep it somewhere only administrators can change.
+**Prefer the ZIP?** Install [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases), extract **Near-2.1.0-windows-x64.zip** to `C:\Program Files\Near`, and run `.\NearService.exe --install` there as administrator. The service runs from that folder, so keep it somewhere only administrators can change.
 
 ### Compatibility
 
 Windows 10 version 2004 or later, or Windows 11, x64, with a USB Bluetooth adapter (most built-in laptop Bluetooth is USB). Your other Bluetooth devices keep working as usual. Works with every AirPods, AirPods Pro, and AirPods Max model.
 
-Near is free and open source under the GPL-3.0 license. No account, subscription, or telemetry; the only thing it asks the internet is whether a new version is out.
+Near is free and open source under the GPL-3.0 license. No account, subscription, or telemetry; it only asks the internet whether a new version is out, and downloads it when you choose to update.
