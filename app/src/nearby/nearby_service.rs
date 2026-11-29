@@ -23,7 +23,7 @@ use std::{
     ffi::c_void,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, Weak,
-        atomic::{AtomicIsize, AtomicPtr, Ordering},
+        atomic::{AtomicIsize, AtomicPtr, AtomicU32, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -53,6 +53,10 @@ const LOST_RSSI: i16 = -127;
 const MISS_LOG_INTERVAL_MS: u64 = 10_000;
 const MAX_RESOLVED_ADDRESSES: usize = 256;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const SCAN_RETRY_FIRST: Duration = Duration::from_secs(2);
+const SCAN_RETRY_MAX: Duration = Duration::from_secs(120);
+// A pair missing from the service's device list is kept this long: the list empties briefly during re-plugs.
+const REMOVE_DELAY: Duration = Duration::from_secs(5);
 
 fn tick_count_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -76,6 +80,8 @@ struct Pair {
     in_closed_case: bool,
     last_seen: u64,
     generation: i32,
+    /// When the pair left the service's device list, while it is kept for REMOVE_DELAY.
+    missing_since: Option<Instant>,
     offer: Option<NearbyOffer>,
     /// Set when the link comes up during a connect; cancelled to abandon the connect.
     link: Option<Signal>,
@@ -97,6 +103,7 @@ impl Pair {
             in_closed_case: false,
             last_seen: 0,
             generation: 0,
+            missing_since: None,
             offer: None,
             link: None,
         }
@@ -161,6 +168,8 @@ pub struct NearbyService {
     scan_lock: Mutex<bool>,
     refresh_lock: Mutex<()>,
     expiry: ThreadTimer,
+    // Restarts of a watcher that stopped on its own since the last advert.
+    scan_retries: AtomicU32,
     radio_notify: AtomicIsize,
     // The Arc given to the CM callback as context; released by dispose.
     context: AtomicPtr<NearbyService>,
@@ -186,6 +195,7 @@ impl NearbyService {
                         service.on_expiry();
                     }
                 }),
+                scan_retries: AtomicU32::new(0),
                 radio_notify: AtomicIsize::new(0),
                 context: AtomicPtr::new(std::ptr::null_mut()),
                 subscriptions: Mutex::new(None),
@@ -246,13 +256,13 @@ impl NearbyService {
             }
         });
         *self.subscriptions.lock().unwrap() = Some((link, devices));
+        // Starts the scan once a pair with keys is listed.
         self.refresh();
         // A radio that is switched back on (or plugged in) re-arrives as an interface; the watcher has stopped by then.
         self.radio_notify.store(
             native::register_interface_notification(&native::RADIO_INTERFACE, context as *const c_void, on_radio_notify),
             Ordering::SeqCst,
         );
-        self.restart_scan();
     }
 
     /// User clicked Connect (or Retry): asks Windows to connect audio, waits up to 10 s for the link, then switches
@@ -446,16 +456,21 @@ impl NearbyService {
         }
     }
 
-    // The watcher stops silently when it aborts (e.g. radio off); stop + start revives it.
-    // A failed start (no radio) is retried on the next radio arrival or link-up.
+    // Stop + start revives a watcher that aborted (e.g. radio off). A failed start (no radio) is retried on the next
+    // radio arrival or link-up, a watcher that stops on its own with backoff. Only pairs with keys use the scan, so
+    // without any the watcher stays off.
     fn restart_scan(&self) {
         let disposed = self.scan_lock.lock().unwrap();
         if *disposed {
             return;
         }
         nearby_native::wpn_ble_stop();
+        if self.inner().pairs.is_empty() {
+            log::info("nearby", "BLE watcher off (no AirPods with proximity keys)");
+            return;
+        }
         let me = self.me.clone();
-        let hr = nearby_native::wpn_ble_start(Arc::new(move |address, address_type, rssi, data: &[u8]| {
+        let advert: nearby_native::AdvertCallback = Arc::new(move |address, address_type, rssi, data: &[u8]| {
             // Windows reports a device it stopped hearing (~60 s after its last advert) with RSSI -127 and that
             // advert's old payload: not an advert.
             if rssi == LOST_RSSI {
@@ -471,14 +486,37 @@ impl NearbyService {
                 // A panic escaping the WinRT callback ends the process unlogged.
                 log::error("nearby", "advert handler failed", None);
             }
-        }));
+        });
+        let me = self.me.clone();
+        let stopped: nearby_native::StoppedCallback = Arc::new(move |error| {
+            if let Some(service) = me.upgrade() {
+                service.on_scan_stopped(error);
+            }
+        });
+        let hr = nearby_native::wpn_ble_start(advert, stopped);
         log::info("nearby", format!("BLE watcher restarted, hr=0x{hr:08X}"));
+    }
+
+    // BLE thread: the watcher stopped on its own. Restarted after a delay that doubles while it keeps stopping
+    // without delivering an advert.
+    fn on_scan_stopped(&self, error: i32) {
+        let attempt = self.scan_retries.fetch_add(1, Ordering::SeqCst);
+        let delay = scan_retry_delay(attempt);
+        log::warn("nearby", format!("BLE watcher stopped (error {error}), restart in {} s", delay.as_secs()));
+        let me = self.me.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            if let Some(me) = me.upgrade() {
+                me.restart_scan();
+            }
+        });
     }
 
     fn handle_advert(&self, address: u64, address_type: u8, data: &[u8]) {
         if !proximity::is_valid(address, address_type, data) {
             return;
         }
+        self.scan_retries.store(0, Ordering::Relaxed);
         let changed;
         let nearby_changed;
         let mut case_opened = 0;
@@ -619,10 +657,13 @@ impl NearbyService {
     fn refresh(&self) {
         let mut changed = false;
         let mut nearby_changed = false;
+        let mut recheck = false;
+        let scan_changed;
         {
             let _refresh = self.refresh_lock.lock().unwrap();
             let devices = self.connections.get_devices();
             let mut inner = self.inner();
+            let had_pairs = !inner.pairs.is_empty();
             inner.generation += 1;
             let generation = inner.generation;
             let mut keys_changed = false;
@@ -658,9 +699,19 @@ impl NearbyService {
                 changed |= set_link_up(pair, device.link_up);
                 nearby_changed |= pair.nearby() != was_nearby;
             }
+            let now = Instant::now();
             let mut index = 0;
             while index < inner.pairs.len() {
-                if inner.pairs[index].generation == generation {
+                let pair = &mut inner.pairs[index];
+                if pair.generation == generation {
+                    pair.missing_since = None;
+                    index += 1;
+                    continue;
+                }
+                // Still keyed: the list emptied for a re-plug, so the lid state and offer survive a short gap.
+                let missing_since = *pair.missing_since.get_or_insert(now);
+                if now < missing_since + REMOVE_DELAY && self.connections.settings().has_keys(pair.address) {
+                    recheck = true;
                     index += 1;
                     continue;
                 }
@@ -678,8 +729,29 @@ impl NearbyService {
             if changed {
                 self.publish(&inner);
             }
+            scan_changed = had_pairs == inner.pairs.is_empty();
         }
         self.raise(changed, nearby_changed);
+        // The scan runs only while a pair has keys.
+        if scan_changed {
+            let me = self.me.clone();
+            std::thread::spawn(move || {
+                if let Some(me) = me.upgrade() {
+                    me.restart_scan();
+                }
+            });
+        }
+        if recheck {
+            let me = self.me.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(REMOVE_DELAY);
+                if let Some(me) = me.upgrade()
+                    && !*me.scan_lock.lock().unwrap()
+                {
+                    me.refresh();
+                }
+            });
+        }
     }
 
     fn raise_offers_changed(&self) {
@@ -705,6 +777,10 @@ impl NearbyService {
         let offers: Vec<NearbyOffer> = inner.pairs.iter().filter_map(|p| p.offer.clone()).collect();
         *self.offers.lock().unwrap() = Arc::new(offers);
     }
+}
+
+fn scan_retry_delay(attempt: u32) -> Duration {
+    SCAN_RETRY_FIRST.saturating_mul(1 << attempt.min(16)).min(SCAN_RETRY_MAX)
 }
 
 fn remaining(deadline: u64) -> Duration {
@@ -854,4 +930,16 @@ unsafe extern "system" fn on_radio_notify(
         std::thread::spawn(move || service.restart_scan());
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stopped_watcher_is_restarted_with_a_doubling_capped_delay() {
+        let delays: Vec<u64> = (0..8).map(|n| scan_retry_delay(n).as_secs()).collect();
+        assert_eq!(delays, [2, 4, 8, 16, 32, 64, 120, 120]);
+        assert_eq!(scan_retry_delay(u32::MAX), SCAN_RETRY_MAX);
+    }
 }

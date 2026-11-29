@@ -112,6 +112,48 @@ struct Gate {
     retries: HashMap<u64, AttachRetry>,
     retry_serial: i64,
     disposed: bool,
+    // An AAP channel is being opened with the gate released (try_attach_locked); other attaches wait for it.
+    opening: bool,
+    // Bumped by every detach: an open that started before one is not installed.
+    detaches: u64,
+}
+
+// The gate, held. `unlocked` runs slow work without it, so a user Connect, Disconnect or a link event does not wait
+// behind an AAP open.
+struct GateGuard<'a> {
+    owner: &'a ConnectionManager,
+    guard: Option<MutexGuard<'a, Gate>>,
+}
+
+impl std::ops::Deref for GateGuard<'_> {
+    type Target = Gate;
+
+    fn deref(&self) -> &Gate {
+        self.guard.as_ref().expect("gate held")
+    }
+}
+
+impl std::ops::DerefMut for GateGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Gate {
+        self.guard.as_mut().expect("gate held")
+    }
+}
+
+impl GateGuard<'_> {
+    fn unlocked<R>(&mut self, work: impl FnOnce() -> R) -> R {
+        self.guard = None;
+        let result = work();
+        self.guard = Some(self.owner.lock_gate());
+        result
+    }
+
+    // Waits until no AAP open runs without the gate.
+    fn wait_open(&mut self) {
+        while self.opening {
+            let guard = self.guard.take().expect("gate held");
+            self.guard = Some(self.owner.gate_opened.wait(guard).unwrap_or_else(|e| e.into_inner()));
+        }
+    }
 }
 
 #[derive(Default)]
@@ -130,6 +172,8 @@ pub struct ConnectionManager {
     settings: Arc<SettingsStore>,
     link: Arc<BluetoothLink>,
     gate: Mutex<Gate>,
+    // Signalled when an open without the gate ends (`Gate::opening`).
+    gate_opened: Condvar,
     // The pairs with a pending retry, for readers without the gate (the UI): changed only with the retries.
     retrying: Mutex<HashSet<u64>>,
     // Guards idle and link-down waits (read by get_devices and the CM notification thread without the gate).
@@ -172,6 +216,7 @@ impl ConnectionManager {
             settings: settings.clone(),
             link: BluetoothLink::new(),
             gate: Mutex::new(Gate::default()),
+            gate_opened: Condvar::new(),
             retrying: Mutex::new(HashSet::new()),
             idle: Mutex::new(Idle::default()),
             session: Mutex::new(None),
@@ -191,8 +236,12 @@ impl ConnectionManager {
         self.me.upgrade().expect("ConnectionManager used after drop")
     }
 
-    fn gate(&self) -> MutexGuard<'_, Gate> {
+    fn lock_gate(&self) -> MutexGuard<'_, Gate> {
         self.gate.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn gate(&self) -> GateGuard<'_> {
+        GateGuard { owner: self, guard: Some(self.lock_gate()) }
     }
 
     pub fn settings(&self) -> &Arc<SettingsStore> {
@@ -214,6 +263,15 @@ impl ConnectionManager {
 
     pub fn last_used(&self) -> u64 {
         self.settings.last_used()
+    }
+
+    /// Bluetooth audio at `address` is AirPods Near handles: listed by the service, remembered in settings, or with
+    /// Apple's company ID. Stays true while the service's list is briefly empty (re-plug, restart, usbip-missing).
+    #[allow(dead_code)] // For main.rs (OtherHeadphones' is_airpods).
+    pub fn is_airpods(&self, address: u64) -> bool {
+        self.link.snapshot().iter().any(|d| d.address == address)
+            || self.settings.is_known(address)
+            || native::bluetooth_vendor_id(address) == Some(0x004C)
     }
 
     /// A session was opened; raised before it reads its first packet, so subscribers miss nothing.
@@ -347,6 +405,8 @@ impl ConnectionManager {
         log::info("conn", format!("ConnectAsync {}: waiting for gate", mac::format(address)));
         let wait_start = tick_count_ms();
         let mut gate = self.gate();
+        // An attach already opening (maybe this pair) ends first.
+        gate.wait_open();
         log::info(
             "conn",
             format!(
@@ -385,11 +445,21 @@ impl ConnectionManager {
         }
     }
 
-    /// Mac-like full disconnect: detaches at once, then asks Windows to drop the audio link, again if it is still up
-    /// 3 s later. False when there is no session or both requests failed (the pair is then attached again). Blocking.
+    /// Mac-like full disconnect of whatever pair is attached; see `disconnect_pair_async`. Blocking.
     pub fn disconnect_async(&self) -> bool {
         let done = Signal::new();
-        let result = self.disconnect_core(&done);
+        let result = self.disconnect_core(&done, None);
+        done.try_set_result();
+        result
+    }
+
+    /// Mac-like full disconnect of `address`: detaches at once, then asks Windows to drop the audio link, again if it
+    /// is still up 3 s later. False when `address` is not the attached pair (checked under the gate, so a switch
+    /// meanwhile never disconnects another pair) or both requests failed (the pair is then attached again). Blocking.
+    #[allow(dead_code)] // For tray_app_commands.rs (Disconnect).
+    pub fn disconnect_pair_async(&self, address: u64) -> bool {
+        let done = Signal::new();
+        let result = self.disconnect_core(&done, Some(address));
         done.try_set_result();
         result
     }
@@ -402,15 +472,28 @@ impl ConnectionManager {
         }
     }
 
-    fn disconnect_core(&self, done: &Signal) -> bool {
+    fn disconnect_core(&self, done: &Signal, target: Option<u64>) -> bool {
         let address;
         let link_down;
         {
             let mut gate = self.gate();
+            // An attach being opened ends first: it may be the pair to disconnect.
+            gate.wait_open();
             let Some(session) = self.session() else {
                 log::info("conn", "DisconnectAsync -> false (no session)");
                 return false;
             };
+            if let Some(target) = target.filter(|&t| t != session.address()) {
+                log::info(
+                    "conn",
+                    format!(
+                        "DisconnectAsync {} -> false (session is {})",
+                        mac::format(target),
+                        mac::format(session.address())
+                    ),
+                );
+                return false;
+            }
             address = session.address();
             log::info("conn", format!("DisconnectAsync {}", mac::format(address)));
             *self.pending_disconnect.lock().unwrap() = Some(PendingDisconnect { address, done: done.clone() });
@@ -587,14 +670,15 @@ impl ConnectionManager {
         cleared
     }
 
-    // A new install date of the pair's Windows device entry means it was removed and paired again: its remembered
-    // capabilities and pod settings are cleared (true). An unreadable date (e.g. radio off) changes nothing.
+    // A newer oldest install date of the pair's Windows device entries means it was removed and paired again: its
+    // remembered capabilities and pod settings are cleared (true). No readable date changes nothing.
     fn check_pairing(&self, address: u64) -> bool {
-        let Some(date) = native::get_device_install_date(address) else {
+        let dates = native::get_device_entry_dates(address);
+        let Some(&date) = dates.iter().min() else {
             log::info("conn", format!("pairing date of {}: not readable, unchanged", mac::format(address)));
             return false;
         };
-        match self.settings.set_pairing_date(address, date, |stored| native::has_device_entry_dated(address, stored)) {
+        match self.settings.set_pairing_date(address, date, |stored| dates.contains(&stored)) {
             Ok(cleared) => cleared,
             Err(e) => {
                 // Checked again on the next enumeration or attach.
@@ -645,6 +729,8 @@ impl ConnectionManager {
             self.attach_other_up_locked(&mut gate, address);
             return;
         }
+        // Decide with the outcome of an attach being opened.
+        gate.wait_open();
         if address != 0 {
             // Every link-up event starts a new attach series for that pair.
             self.remove_retry_locked(&mut gate, address);
@@ -654,7 +740,12 @@ impl ConnectionManager {
         }
         if let Some(current) = self.session() {
             if address != 0 && current.address() != address {
-                let output = crate::app_core::audio_routes::is_default_output(address);
+                // Audio endpoints and maybe Sonar's local server: read without the gate.
+                let output = gate.unlocked(|| crate::app_core::audio_routes::is_default_output(address));
+                if gate.disposed || !self.session().is_some_and(|s| Arc::ptr_eq(&s, &current)) {
+                    log::info("conn", "link decision: the session changed meanwhile, nothing to do");
+                    return;
+                }
                 if output == 1 {
                     self.follow_locked(&mut gate, address, "link up as the default output");
                     return;
@@ -701,7 +792,8 @@ impl ConnectionManager {
     }
 
     // Never pages.
-    fn follow_locked(&self, gate: &mut Gate, address: u64, why: &str) {
+    fn follow_locked(&self, gate: &mut GateGuard<'_>, address: u64, why: &str) {
+        gate.wait_open();
         if self.session().is_some_and(|s| s.address() == address) {
             log::info("follow", format!("{} ({why}): already attached", mac::format(address)));
             return;
@@ -763,7 +855,7 @@ impl ConnectionManager {
     }
 
     // One attempt now; on failure the next retry is scheduled. new_series restarts the retry count.
-    fn attach_locked(&self, gate: &mut Gate, address: u64, reason: &str, new_series: bool) -> bool {
+    fn attach_locked(&self, gate: &mut GateGuard<'_>, address: u64, reason: &str, new_series: bool) -> bool {
         if new_series {
             self.remove_retry_locked(gate, address);
         }
@@ -790,7 +882,7 @@ impl ConnectionManager {
     }
 
     // Replaces any pending retry; after the fast series the pair is marked AttachGaveUp and retried slowly.
-    fn schedule_retry_locked(&self, gate: &mut Gate, address: u64) {
+    fn schedule_retry_locked(&self, gate: &mut GateGuard<'_>, address: u64) {
         if gate.disposed || !self.can_retry(address) {
             self.remove_retry_locked(gate, address);
             log::info(
@@ -807,6 +899,8 @@ impl ConnectionManager {
         if !gate.retries.contains_key(&address) {
             self.set_retry_locked(gate, address, AttachRetry::default());
         }
+        // A successful attach keeps the entry (its no-report count) but not the "retrying" mark.
+        self.retrying.lock().unwrap().insert(address);
         let delay;
         if gate.retries[&address].attempts >= RETRY_DELAYS.len() {
             if self.get_idle(address) != IdleReason::AttachGaveUp {
@@ -863,6 +957,8 @@ impl ConnectionManager {
                 "conn",
                 format!("attach {}: {reason} skipped, session={}", mac::format(address), describe(Some(&session))),
             );
+            // Its next link-up or a user Connect starts a new series; until then it is not "reconnecting".
+            self.remove_retry_locked(&mut gate, address);
             return;
         }
         if gate.disposed || !self.can_retry(address) {
@@ -883,15 +979,45 @@ impl ConnectionManager {
         }
     }
 
-    fn try_attach_locked(&self, gate: &mut Gate, address: u64, reason: &str) -> bool {
+    fn try_attach_locked(&self, gate: &mut GateGuard<'_>, address: u64, reason: &str) -> bool {
+        gate.wait_open();
         if gate.disposed {
             return false;
+        }
+        if let Some(session) = self.session() {
+            // Another attach finished while this one waited.
+            log::info("conn", format!("attach {} ({reason}): session={} already", mac::format(address), describe(Some(&session))));
+            return session.address() == address;
         }
         if !self.link.is_listed(address) {
             log::warn("conn", format!("attach {} ({reason}): no AAP service device", mac::format(address)));
             return false;
         }
-        let (stream, error) = service_pipes::open_aap(address);
+        // The open takes up to 17 s (busy pipe, hello, the AirPods' reply): done without the gate.
+        gate.opening = true;
+        let detaches = gate.detaches;
+        let (stream, error) = gate.unlocked(|| service_pipes::open_aap(address));
+        gate.opening = false;
+        self.gate_opened.notify_all();
+        // Decisions made meanwhile win: exit, another session, a detach (switch or Disconnect), or the link gone.
+        let superseded = if gate.disposed {
+            Some("exiting".to_string())
+        } else if let Some(session) = self.session() {
+            Some(format!("session={} meanwhile", mac::format(session.address())))
+        } else if gate.detaches != detaches {
+            Some("detached meanwhile".to_string())
+        } else if self.get_idle(address) == IdleReason::UserDisconnected {
+            Some("disconnected by the user meanwhile".to_string())
+        } else {
+            None
+        };
+        if let Some(why) = superseded {
+            log::info("conn", format!("attach {} ({reason}): not installed, {why}", mac::format(address)));
+            if let Some(stream) = stream {
+                stream.dispose();
+            }
+            return false;
+        }
         let Some(stream) = stream else {
             log::warn(
                 "conn",
@@ -929,6 +1055,12 @@ impl ConnectionManager {
             }
         }));
         self.set_session(Some(session.clone()));
+        // Attached: a pending retry is moot and the pair no longer shows as reconnecting. The entry stays: its counts
+        // bound open-then-fail loops until the session is Ready (watch_async).
+        if let Some(retry) = gate.retries.get_mut(&address) {
+            retry.serial = 0;
+        }
+        self.retrying.lock().unwrap().remove(&address);
         if let Err(e) = self.settings.set_last_used(address) {
             // Kept in memory and written with the next settings change; the attach goes on.
             log::warn("conn", format!("lastUsed not saved: {e}"));
@@ -956,6 +1088,7 @@ impl ConnectionManager {
             format!("detach {} ({reason}), status={:?}", mac::format(session.address()), session.state().status()),
         );
         self.set_session(None);
+        gate.detaches += 1;
         // A completed initial report ends a run of sessions without one (reattach_after_no_report_locked).
         if session.state().initial_report_done()
             && let Some(retry) = gate.retries.get_mut(&session.address())
@@ -1031,7 +1164,7 @@ impl ConnectionManager {
 
     // Reopens only the AAP session (the audio link stays up), at most NO_REPORT_SESSIONS in a row, then marks the pair
     // AttachGaveUp without slow retries. Counted in AttachRetry, so every new retry series restarts the count.
-    fn reattach_after_no_report_locked(&self, gate: &mut Gate, address: u64) {
+    fn reattach_after_no_report_locked(&self, gate: &mut GateGuard<'_>, address: u64) {
         if !gate.retries.contains_key(&address) {
             self.set_retry_locked(gate, address, AttachRetry::default());
         }
@@ -1068,7 +1201,7 @@ impl ConnectionManager {
     }
 
     // Attaches another pair whose link is already up (last-used first), skipping held-back pairs. Never pages.
-    fn attach_other_up_locked(&self, gate: &mut Gate, excluded: u64) {
+    fn attach_other_up_locked(&self, gate: &mut GateGuard<'_>, excluded: u64) {
         if self.session().is_some() || gate.disposed {
             return;
         }
@@ -1341,5 +1474,44 @@ impl ThreadTimer {
 impl Drop for ThreadTimer {
     fn drop(&mut self) {
         self.dispose();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_open_without_the_gate_lets_other_decisions_in_and_holds_back_attaches() {
+        let dir = std::env::temp_dir().join(format!("near-gate-test-{}", std::process::id()));
+        let manager = ConnectionManager::new(&Arc::new(SettingsStore::with_directory(dir.clone())));
+        let (opened, open) = std::sync::mpsc::channel();
+        let (done, finished) = std::sync::mpsc::channel();
+        let opener = manager.clone();
+        let opening = thread::spawn(move || {
+            let mut gate = opener.gate();
+            gate.opening = true;
+            gate.unlocked(|| {
+                opened.send(()).unwrap();
+                finished.recv().unwrap();
+            });
+            gate.opening = false;
+            opener.gate_opened.notify_all();
+        });
+        open.recv().unwrap();
+        // A detach or link decision gets the gate while the open runs.
+        manager.gate().detaches += 1;
+        let waiter = manager.clone();
+        let attach = thread::spawn(move || {
+            let mut gate = waiter.gate();
+            gate.wait_open();
+            gate.detaches
+        });
+        thread::sleep(Duration::from_millis(50));
+        assert!(!attach.is_finished());
+        done.send(()).unwrap();
+        opening.join().unwrap();
+        assert_eq!(attach.join().unwrap(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

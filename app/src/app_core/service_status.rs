@@ -4,6 +4,7 @@ use crate::app_core::{
     service_pipes::{self, NamedPipeClientStream},
 };
 use std::{
+    ffi::c_void,
     sync::{
         Arc, Condvar, Mutex, MutexGuard, Weak,
         atomic::{AtomicBool, Ordering},
@@ -13,9 +14,17 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, ERROR_UNSUPPORTED_TYPE},
-        System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW},
+        System::{
+            Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW},
+            Services::{
+                CloseServiceHandle, NotifyServiceStatusChangeW, OpenSCManagerW, OpenServiceW, SC_MANAGER_CONNECT,
+                SERVICE_NOTIFY, SERVICE_NOTIFY_2W, SERVICE_NOTIFY_DELETE_PENDING, SERVICE_NOTIFY_RUNNING,
+                SERVICE_NOTIFY_STATUS_CHANGE, SERVICE_NOTIFY_STOP_PENDING, SERVICE_NOTIFY_STOPPED, SERVICE_QUERY_STATUS,
+            },
+            Threading::{INFINITE, SleepEx},
+        },
     },
-    core::HSTRING,
+    core::{HSTRING, PCWSTR},
 };
 
 /// Near service state; values 0 to 4 match the service's.
@@ -48,7 +57,11 @@ impl ServiceState {
     }
 }
 
-const MAX_BACKOFF_SHIFT: u32 = 6; // 1 s up to 64 s
+// 1 s up to 8 s: a failed open of a missing pipe costs nothing, and the service-start watch reconnects at once.
+const MAX_BACKOFF_SHIFT: u32 = 3;
+// Before opening a service again when it is not installed, or after a failed watch.
+const WATCH_REOPEN: Duration = Duration::from_secs(30);
+pub const SERVICE_NAME: &str = "NearService";
 const GUARD_KEY: &str = r"SOFTWARE\Near\Service";
 const GUARD_VALUE: &str = "GuardTripped";
 
@@ -69,6 +82,8 @@ struct Inner {
     // HD voice per pair as last set; sent again after every connect, as the pipe may have been closed meanwhile.
     hd_voice: Vec<(u64, bool)>,
     pipe: Option<Arc<NamedPipeClientStream>>,
+    // A connect is running (connect never runs twice at once).
+    connecting: bool,
     state: Option<ServiceState>,
     failures: u32,
     disposed: bool,
@@ -85,6 +100,7 @@ impl ServiceStatus {
             inner: Mutex::new(Inner {
                 hd_voice: Vec::new(),
                 pipe: None,
+                connecting: false,
                 state: None,
                 failures: 0,
                 disposed: false,
@@ -134,6 +150,35 @@ impl ServiceStatus {
     pub fn start(&self) {
         let me = self.arc();
         std::thread::spawn(move || me.connect());
+        let me = self.me.clone();
+        watch_service_running(SERVICE_NAME, move || {
+            if let Some(me) = me.upgrade() {
+                me.on_service_running();
+            }
+        });
+    }
+
+    // The service (re)started: reconnect now instead of at the end of the backoff.
+    fn on_service_running(&self) {
+        let mut inner = self.lock();
+        if inner.disposed || inner.pipe.is_some() || inner.connecting {
+            return;
+        }
+        log::info("service", "service running: reconnecting now");
+        inner.failures = 0;
+        // A waiting reconnect timer gives up.
+        inner.timer_generation += 1;
+        self.timer.notify_all();
+        let me = self.arc();
+        std::thread::spawn(move || me.connect());
+    }
+
+    /// The state detail says usbip-win2 is installed but its driver needs a Windows restart (contract 3): shown like
+    /// `waits_for_restart`.
+    #[allow(dead_code)] // For tray_app.rs (the Restart page).
+    pub fn needs_restart(&self) -> bool {
+        let inner = self.lock();
+        is_restart_detail(inner.state, &inner.detail)
     }
 
     /// Asks the service to take over the adapter again; dropped while the pipe is closed.
@@ -160,9 +205,17 @@ impl ServiceStatus {
     // Runs on a worker or the reconnect timer, never concurrently: a reconnect is scheduled only while the pipe is
     // closed.
     fn connect(&self) {
+        {
+            let mut inner = self.lock();
+            if inner.connecting || inner.pipe.is_some() {
+                return;
+            }
+            inner.connecting = true;
+        }
         let (pipe, error) = service_pipes::connect(service_pipes::SERVICE_PIPE);
         let pipe = {
             let mut inner = self.lock();
+            inner.connecting = false;
             if inner.disposed {
                 if let Some(pipe) = pipe {
                     pipe.dispose();
@@ -305,6 +358,87 @@ fn set_state_locked(inner: &mut Inner, state: ServiceState, reason: &str, detail
     }
 }
 
+/// Service detail (state Unsupported): usbip-win2 is installed but its driver loads only after a Windows restart.
+const USBIP_RESTART_DETAIL: &str = "usbip-restart";
+
+// `state` and `detail` mean "restart Windows" (contract 3).
+fn is_restart_detail(state: Option<ServiceState>, detail: &str) -> bool {
+    state == Some(ServiceState::Unsupported) && detail == USBIP_RESTART_DETAIL
+}
+
+/// Calls `running` on a thread of its own each time the Windows service `name` enters the running state, and once at
+/// start when it already runs. Lasts for the app's life; a service that is not installed (or not readable) is opened
+/// again every 30 s.
+pub fn watch_service_running(name: &'static str, running: impl Fn() + Send + Sync + 'static) {
+    let spawned = std::thread::Builder::new().name(format!("Near watch {name}")).spawn(move || {
+        loop {
+            watch_service(name, &running);
+            std::thread::sleep(WATCH_REOPEN);
+        }
+    });
+    if let Err(e) = spawned {
+        log::warn("service", format!("{name} not watched: {e}"));
+    }
+}
+
+// Follows the service until it is deleted or a call fails.
+fn watch_service(name: &str, running: &dyn Fn()) {
+    let Ok(scm) = (unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) }) else {
+        return;
+    };
+    if let Ok(service) = unsafe { OpenServiceW(scm, &HSTRING::from(name), SERVICE_QUERY_STATUS) } {
+        let mut mask = SERVICE_NOTIFY_RUNNING;
+        loop {
+            let fired = AtomicBool::new(false);
+            // Written by the service control manager until the callback ran.
+            let notify = std::cell::UnsafeCell::new(SERVICE_NOTIFY_2W {
+                dwVersion: SERVICE_NOTIFY_STATUS_CHANGE,
+                pfnNotifyCallback: Some(on_service_notify),
+                pContext: &fired as *const AtomicBool as *mut c_void,
+                ..Default::default()
+            });
+            let error = unsafe { NotifyServiceStatusChangeW(service, mask | SERVICE_NOTIFY_DELETE_PENDING, notify.get()) };
+            if error != 0 {
+                log::warn("service", format!("{name} not watched: Win32 error {error}"));
+                break;
+            }
+            // The callback runs as an APC of this thread, during an alertable wait.
+            while !fired.load(Ordering::SeqCst) {
+                unsafe { SleepEx(INFINITE, true) };
+            }
+            let notify = unsafe { &*notify.get() };
+            if notify.dwNotificationStatus != 0 || notify.dwNotificationTriggered & SERVICE_NOTIFY_DELETE_PENDING.0 != 0 {
+                break;
+            }
+            if notify.dwNotificationTriggered & SERVICE_NOTIFY_RUNNING.0 != 0 {
+                running();
+            }
+            mask = next_watch(notify.dwNotificationTriggered);
+        }
+        unsafe {
+            let _ = CloseServiceHandle(service);
+        }
+    }
+    unsafe {
+        let _ = CloseServiceHandle(scm);
+    }
+}
+
+// Windows reports a state the service is already in at once, so the watch alternates: after running, wait for a stop;
+// after anything else, wait for running.
+fn next_watch(triggered: u32) -> SERVICE_NOTIFY {
+    if triggered & SERVICE_NOTIFY_RUNNING.0 != 0 {
+        SERVICE_NOTIFY_STOPPED | SERVICE_NOTIFY_STOP_PENDING
+    } else {
+        SERVICE_NOTIFY_RUNNING
+    }
+}
+
+unsafe extern "system" fn on_service_notify(parameter: *const c_void) {
+    let notify = unsafe { &*(parameter as *const SERVICE_NOTIFY_2W) };
+    unsafe { &*(notify.pContext as *const AtomicBool) }.store(true, Ordering::SeqCst);
+}
+
 fn guard_tripped() -> bool {
     flag(GUARD_VALUE)
 }
@@ -331,4 +465,24 @@ fn flag(name: &str) -> bool {
         log::warn("service", format!("{name} not readable: Win32 error {}", result.0));
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_watch_waits_for_the_opposite_of_what_it_saw() {
+        assert_eq!(next_watch(SERVICE_NOTIFY_RUNNING.0), SERVICE_NOTIFY_STOPPED | SERVICE_NOTIFY_STOP_PENDING);
+        assert_eq!(next_watch(SERVICE_NOTIFY_STOPPED.0), SERVICE_NOTIFY_RUNNING);
+        assert_eq!(next_watch(SERVICE_NOTIFY_STOP_PENDING.0), SERVICE_NOTIFY_RUNNING);
+    }
+
+    #[test]
+    fn only_the_usbip_restart_detail_asks_for_a_restart() {
+        assert!(is_restart_detail(Some(ServiceState::Unsupported), "usbip-restart"));
+        assert!(!is_restart_detail(Some(ServiceState::Unsupported), "usbip-missing"));
+        assert!(!is_restart_detail(Some(ServiceState::Unsupported), "not-usb"));
+        assert!(!is_restart_detail(None, "usbip-restart"));
+    }
 }
