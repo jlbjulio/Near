@@ -491,8 +491,9 @@ Type: filesandordirs; Name: "{app}\models"
 Type: filesandordirs; Name: "{commonappdata}\Near"
 
 [Icons]
-Name: "{autoprograms}\Near"; Filename: "{app}\Near.exe"
-Name: "{autodesktop}\Near"; Filename: "{app}\Near.exe"; Tasks: desktopicon
+; The same ID Near sets on itself, so its Windows notifications carry Near's name and icon.
+Name: "{autoprograms}\Near"; Filename: "{app}\Near.exe"; AppUserModelID: "Near.App"
+Name: "{autodesktop}\Near"; Filename: "{app}\Near.exe"; AppUserModelID: "Near.App"; Tasks: desktopicon
 
 [Run]
 ; Near registers its own start at sign-in for the signed-in user, the same way its "Start with Windows" switch does.
@@ -726,7 +727,11 @@ begin
   if CurUninstallStep = usPostUninstall then
   begin
     if RemoveSettings then
+    begin
+      // Settings, logs, downloaded updates and the notification icon.
       DelTree(ExpandConstant('{localappdata}\Near'), True, True, True);
+      RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\AppUserModelId\Near.App');
+    end;
     Exit;
   end;
   if CurUninstallStep <> usUninstall then
