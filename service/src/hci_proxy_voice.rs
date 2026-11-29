@@ -10,8 +10,8 @@ use crate::{
     bluetooth_registry,
     hands_free_ag::{AgEvent, HandsFreeAg},
     hci_proxy::{
-        AapChannel, DeclineStep, HandsFreeDecline, HciProxy, Link, RFCOMM_PSM, State, find_link_locked, hex, locked,
-        next_cid_locked, next_object_id, put_u16, read_address, tick_ms, u16_at,
+        AapChannel, DeclineStep, HandsFreeDecline, HciProxy, Link, RFCOMM_PSM, State, VoiceLinkHandler, find_link_locked,
+        hex, locked, next_cid_locked, next_object_id, put_u16, read_address, tick_ms, u16_at,
     },
     log, protocol, rfcomm,
 };
@@ -143,7 +143,7 @@ impl HciProxy {
     }
 
     /// Our voice link came up (its info) or went down (None). Raised under the proxy lock; return at once.
-    pub fn set_voice_link_changed(&self, handler: Option<Box<dyn Fn(Option<Arc<VoiceLinkInfo>>) + Send + Sync>>) {
+    pub fn set_voice_link_changed(&self, handler: Option<VoiceLinkHandler>) {
         *locked(&self.voice_link_changed) = handler;
     }
 
@@ -427,7 +427,7 @@ impl HciProxy {
     // Each reply gives back the credits of the AirPods' frames received since the last one; a reply longer than the
     // negotiated frame size (AT+CIND=?) goes in several frames.
     fn send_gateway_locked(&self, st: &mut State, link: &Arc<Link>, text: &[u8]) {
-        for part in text.chunks(rfcomm::MAX_FRAME as usize) {
+        for part in text.chunks(rfcomm::MAX_FRAME) {
             let hf = st.ls(link).decline_mut();
             let credits = hf.received.min(255) as u8;
             hf.received -= credits as i32;

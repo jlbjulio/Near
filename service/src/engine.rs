@@ -8,7 +8,7 @@ use std::{
     os::windows::io::AsRawSocket,
     sync::{
         Arc, Mutex, MutexGuard, Weak,
-        atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant, SystemTime},
@@ -24,6 +24,7 @@ use windows::{
                 RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW, RegDeleteTreeW, RegEnumKeyExW, RegGetValueW,
                 RegOpenKeyExW, RegSetKeyValueW,
             },
+            SystemInformation::GetTickCount64,
             Threading::{CreateEventW, INFINITE, ResetEvent, SetEvent, WaitForMultipleObjects, WaitForSingleObject},
         },
     },
@@ -39,7 +40,7 @@ use crate::{
     protocol::ServiceState,
     radio_driver::{self, STATE_KEY},
     radio_link::RadioLink,
-    usb_ip::{self, UsbIpServer},
+    usb_ip::{self, Readiness, UsbIpServer},
     win_usb::WinUsbDevice,
 };
 
@@ -53,6 +54,21 @@ const REALTEK_MANUFACTURER: u16 = 0x005D;
 // Real adapter resets requested by the vendor driver, oldest first.
 const MAX_ADAPTER_RESETS: usize = 3;
 const ADAPTER_RESET_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
+/// State detail: usbip-win2 is installed but its driver loads only after Windows restarts.
+const USBIP_RESTART: &str = "usbip-restart";
+// While WinUSB waits for the adapter to be free: the first wait before re-plugging it again, doubled up to the last.
+const FIRST_REPLUG_WAIT: Duration = Duration::from_secs(5);
+const MAX_REPLUG_WAIT: Duration = Duration::from_secs(60);
+// After the bind, how long the WinUSB interface may take, and how long a devnode may look not started before that
+// counts (it settles right after the install).
+const INTERFACE_WAIT: Duration = Duration::from_secs(2);
+const START_GRACE: Duration = Duration::from_millis(500);
+const REPLUG_WAIT: Duration = Duration::from_secs(15);
+
+// usbip.exe's attach error while usbip-win2's driver is not loaded.
+fn usbip_not_loaded(error: &str) -> bool {
+    error.to_ascii_lowercase().contains("vhci device not found")
+}
 
 /// What a failed takeover step reports; the supervisor only logs it.
 type SessionError = Box<dyn std::error::Error + Send + Sync>;
@@ -105,7 +121,7 @@ pub struct Engine {
     supervisor: Mutex<Option<Arc<Event>>>,
     mic_thread: Mutex<Option<Arc<Event>>>,
     mic: Mutex<Option<Arc<MicDevice>>>,
-    bus_ids: AtomicI32,
+    bus_ids: AtomicU64,
     suspended: AtomicBool,
     resume_restart: AtomicBool,
     link: Mutex<Option<Arc<RadioLink>>>,
@@ -147,7 +163,7 @@ impl Engine {
             supervisor: Mutex::new(None),
             mic_thread: Mutex::new(None),
             mic: Mutex::new(None),
-            bus_ids: AtomicI32::new(0),
+            bus_ids: AtomicU64::new(unsafe { GetTickCount64() }),
             suspended: AtomicBool::new(false),
             resume_restart: AtomicBool::new(false),
             link: Mutex::new(None),
@@ -207,20 +223,24 @@ impl Engine {
         reg_set_dword(STATE_KEY, "KeepAdapterOnStop", value as u32);
     }
 
-    /// Gives every adapter Near bound back to its native driver. True when all are restored, or on uninstall
-    /// unplugged and marked to get it when plugged in again.
-    pub fn restore_native() -> bool {
+    /// Gives every adapter Near bound back to its native driver. Done when all are restored, or on uninstall unplugged
+    /// and marked to get it when plugged in again; AfterRestart when one gets it only once Windows restarts.
+    pub fn restore_native() -> Restore {
         let stored = radio_driver::stored_instance();
-        let restored = restore_others(stored.as_deref());
+        let others = restore_others(stored.as_deref());
         let Some(id) = stored else {
-            return restored;
+            return others;
         };
-        if !radio_driver::is_present(&id) {
-            return give_back_unplugged(&id) && restored;
+        others.and(Engine::restore_stored(&id))
+    }
+
+    fn restore_stored(id: &str) -> Restore {
+        if !radio_driver::is_present(id) {
+            return give_back_unplugged(id);
         }
         if Engine::uninstalling() {
             let mut forgotten = 0;
-            for other in radio_driver::other_instances(&id) {
+            for other in radio_driver::other_instances(id) {
                 // The detach is not instant: wait until Windows has unplugged the virtual adapter.
                 for _ in 0..50 {
                     if !radio_driver::is_present(&other) {
@@ -235,8 +255,8 @@ impl Engine {
             MicDevice::forget_all_devnodes();
             log::info("radio", format!("forgot {forgotten} hidden audio device nodes of the virtual adapter"));
         }
-        if !radio_driver::is_on_win_usb(&id) {
-            return restored;
+        if !radio_driver::is_on_win_usb(id) {
+            return Restore::Done;
         }
         match radio_driver::carry_le_device_ids() {
             Ok(carried) if carried > 0 => {
@@ -245,31 +265,31 @@ impl Engine {
             Ok(_) => {}
             Err(e) => log::warn("radio", format!("Device IDs of LE devices not stored: {e}")),
         }
-        match radio_driver::restore_native(&id) {
+        match radio_driver::restore_native(id) {
             Ok(restart) => {
                 // A re-plug starts the native driver when Windows asks for a restart (the adapter is still held), and
                 // on uninstall makes Windows set the adapter's devices up fresh from the pairing data.
-                if (restart || Engine::uninstalling()) && !radio_driver::cycle_port(&id) && restart {
+                if (restart || Engine::uninstalling()) && !radio_driver::cycle_port(id) && restart {
                     log::warn("radio", format!("{id} gets its native driver back only after Windows restarts"));
-                    return false;
+                    return Restore::AfterRestart;
                 }
-                restored
+                Restore::Done
             }
             Err(e) => {
                 log::error("radio", "restoring the native driver failed", &e);
-                false
+                Restore::Failed
             }
         }
     }
 
-    // Gives unused adapters on WinUSB (all of them while the Guard tripped or usbip-win2 is missing) their native
-    // driver back. Skipped while the stored adapter is unplugged, as find then picks the next adapter.
+    // Gives unused adapters on WinUSB (all of them while the Guard tripped or usbip-win2 is missing or not loaded) their
+    // native driver back. Skipped while the stored adapter is unplugged, as find then picks the next adapter.
     fn restore_unused(&self) {
         let _bind = lock(&self.bind_lock);
         if self.stop.is_cancelled() {
             return;
         }
-        let keep = if Engine::guard_tripped() || !UsbIpServer::client_installed() {
+        let keep = if Engine::guard_tripped() || UsbIpServer::readiness() != Readiness::Ready {
             None
         } else {
             radio_driver::stored_instance()
@@ -560,6 +580,11 @@ impl Engine {
 
     fn supervise(self: &Arc<Self>) {
         let mut failures = VecDeque::<SystemTime>::new();
+        // Installing usbip-win2 turns its shutdown task back on, and needs a restart, which starts the service again.
+        UsbIpServer::set_shutdown_task(false);
+        if UsbIpServer::readiness() == Readiness::Ready {
+            UsbIpServer::detach_stale();
+        }
         while !self.stop.is_cancelled() {
             if Engine::guard_tripped() {
                 self.set_state(ServiceState::Native, "");
@@ -572,16 +597,27 @@ impl Engine {
                 }
                 failures.clear();
             }
-            if !UsbIpServer::client_installed() {
-                // Without usbip-win2 the adapter cannot work through Near: give it back to Windows.
-                self.set_state(ServiceState::Unsupported, "usbip-missing");
-                self.restore_unused();
-                self.wait_retry(Some(Duration::from_secs(30)));
-                continue;
+            match UsbIpServer::readiness() {
+                Readiness::Ready => {}
+                Readiness::Missing => {
+                    // Without usbip-win2 the adapter cannot work through Near: give it back to Windows.
+                    self.set_state(ServiceState::Unsupported, "usbip-missing");
+                    self.restore_unused();
+                    self.wait_retry(Some(Duration::from_secs(30)));
+                    continue;
+                }
+                Readiness::NeedsRestart => {
+                    // Its driver loads only after Windows restarts: Windows keeps the adapter meanwhile, and the
+                    // takeover resumes as soon as the driver's interface arrives.
+                    self.set_state(ServiceState::Unsupported, USBIP_RESTART);
+                    self.restore_unused();
+                    self.wait_usbip_ready(Duration::from_secs(30));
+                    continue;
+                }
             }
             let (found, reason) = radio_driver::find();
             let Some(id) = found else {
-                self.set_state(ServiceState::Unsupported, &reason);
+                self.set_state(ServiceState::Unsupported, reason);
                 self.wait_retry(Some(Duration::from_secs(10)));
                 continue;
             };
@@ -593,8 +629,6 @@ impl Engine {
             }
             self.set_state(ServiceState::Starting, "");
             let started = SystemTime::now();
-            // Before every attach: installing usbip-win2 again, also while the service runs, turns the task back on.
-            UsbIpServer::set_shutdown_task(false);
             let failed = match self.run_session(&id) {
                 Ok(ended) => {
                     log::info("engine", format!("session ended: {ended}"));
@@ -602,6 +636,13 @@ impl Engine {
                     let failed = since(started) < HEALTHY_SESSION && !self.resume_restart.load(Ordering::SeqCst);
                     self.resume_restart.store(false, Ordering::SeqCst);
                     failed
+                }
+                Err(e) if usbip_not_loaded(&e.to_string()) || UsbIpServer::readiness() != Readiness::Ready => {
+                    // usbip-win2's driver is gone (an update waiting for a restart): not the adapter's failure, so
+                    // never the Guard's; the next round reports it.
+                    log::warn("engine", format!("takeover stopped: usbip-win2 is not ready ({e})"));
+                    self.wait_retry(Some(Duration::from_secs(2)));
+                    false
                 }
                 Err(e) => {
                     log::error("engine", "takeover failed", &e);
@@ -624,10 +665,24 @@ impl Engine {
                     Engine::set_guard_tripped(true);
                     continue;
                 }
+                // A pause before trying again; a session that ended without failing starts the next one at once.
+                self.set_state(ServiceState::Starting, "");
+                self.wait_retry(Some(Duration::from_secs(2)));
             }
-            self.set_state(ServiceState::Starting, "");
-            self.wait_retry(Some(Duration::from_secs(2)));
         }
+    }
+
+    // Until usbip-win2's virtual host controller interface arrives, a retry, a stop or `timeout`.
+    fn wait_usbip_ready(&self, timeout: Duration) {
+        let arrived = Arc::new(Event::new(false));
+        let signal = arrived.clone();
+        let _watch = radio_driver::watch_interface_arrival(usb_ip::VHCI_INTERFACE, move || signal.set());
+        if UsbIpServer::readiness() == Readiness::NeedsRestart
+            && wait_any(&[&self.retry, self.stop.event(), &arrived], Some(timeout)) == Some(2)
+        {
+            log::info("engine", "usbip-win2's driver is loaded: taking the adapter over");
+        }
+        self.retry.reset();
     }
 
     // Runs one takeover until the radio or its USB/IP connection goes away; returns why it ended.
@@ -638,35 +693,43 @@ impl Engine {
             radio_driver::remember_bound(id).map_err(win32)?;
         }
         // Windows cannot restart an adapter onto WinUSB while it is open (e.g. audio playing): re-plug it in
-        // software, else retry every 5 s. Waiting never trips the Guard, and a stop ends it before any further driver
-        // switch.
-        let mut replugged = false;
+        // software, then again less and less often; WinUSB, once installed, is not installed again. Waiting never trips
+        // the Guard, and a stop ends it before any further driver switch.
+        let mut replug_wait = None::<Duration>;
         while !radio_driver::is_on_win_usb(id) || radio_driver::needs_restart(id) {
-            let bound = {
-                // Under the lock with the stop check, so a stop's restore never runs while WinUSB is being installed.
-                let _bind = lock(&self.bind_lock);
-                if self.stop.is_cancelled() {
-                    return Ok("service stopping".into());
+            if !radio_driver::is_on_win_usb(id) {
+                let bound = {
+                    // Under the lock with the stop check, so a stop's restore never runs while WinUSB is being
+                    // installed.
+                    let _bind = lock(&self.bind_lock);
+                    if self.stop.is_cancelled() {
+                        return Ok("service stopping".into());
+                    }
+                    radio_driver::bind_win_usb(id).map_err(err)?
+                };
+                if !bound && !radio_driver::needs_restart(id) {
+                    break;
                 }
-                radio_driver::bind_win_usb(id).map_err(err)?
-            };
-            if !bound && !radio_driver::needs_restart(id) {
-                break;
             }
-            if !replugged && !self.stop.is_cancelled() && radio_driver::cycle_port(id) {
-                replugged = true;
-                self.wait_replugged(id);
-                continue;
+            if let Some(wait) = replug_wait {
+                self.set_state(ServiceState::Starting, "waiting for the Bluetooth adapter to be free");
+                self.wait_retry(Some(wait));
+                replug_wait = Some((wait * 2).min(MAX_REPLUG_WAIT));
+            } else {
+                replug_wait = Some(FIRST_REPLUG_WAIT);
             }
-            self.set_state(ServiceState::Starting, "waiting for the Bluetooth adapter to be free");
-            self.wait_retry(Some(Duration::from_secs(5)));
             if self.stop.is_cancelled() {
                 return Ok("service stopping".into());
             }
+            if radio_driver::cycle_port(id) {
+                self.wait_replugged(id);
+            }
         }
         // Forget the native adapter's now hidden audio nodes, or Windows numbers the virtual adapter's twins
-        // ("Headphones (2- AirPods Pro)").
-        let forgotten = radio_driver::forget_hidden_subtree(id, false, true);
+        // ("Headphones (2- AirPods Pro)"). The Enum tree is read once for this and the older virtual adapters below.
+        let enum_index = radio_driver::EnumIndex::read();
+        let forget = |instance: &str| enum_index.as_ref().map_or(0, |i| i.forget_hidden_subtree(instance, false, true));
+        let forgotten = forget(id);
         if forgotten > 0 {
             log::info("radio", format!("forgot {forgotten} hidden audio device nodes of the adapter's native driver"));
         }
@@ -715,7 +778,7 @@ impl Engine {
             let own = format!("\\{}", device.serial()).to_ascii_uppercase();
             for other in radio_driver::other_instances(id) {
                 if !other.to_ascii_uppercase().ends_with(&own) {
-                    stale += radio_driver::forget_hidden_subtree(&other, false, true);
+                    stale += forget(&other);
                 }
             }
             if stale > 0 {
@@ -731,7 +794,7 @@ impl Engine {
             server_used = Some(server.clone());
             bus = self.next_bus_id();
             let info =
-                usb_ip::device_info(&bus, &device.device_descriptor(), &device.config_descriptor(), device.speed());
+                usb_ip::device_info(&bus, device.device_descriptor(), device.config_descriptor(), device.speed());
             let (client, attached_port) = server.attach(&bus, &info, self.stop.flag()).map_err(err)?;
             port = attached_port;
             {
@@ -823,7 +886,7 @@ impl Engine {
     }
 
     // A fresh bus id per attach: usbip-win2 keeps retrying a broken import for a while, which must never match a new
-    // one.
+    // one, also one of an earlier service process in this boot (the ids start at the milliseconds since boot).
     fn next_bus_id(&self) -> String {
         format!("1-{}", self.bus_ids.fetch_add(1, Ordering::SeqCst) + 1)
     }
@@ -831,42 +894,61 @@ impl Engine {
     // Windows may leave the native driver's stack half removed after the switch (seen on Intel AX211: opens fail
     // with 433 for minutes, and giving the adapter back then needs a restart). A re-plug starts the adapter fresh on
     // WinUSB.
+    // After a boot on the native driver the switched adapter often never starts on WinUSB until it is re-plugged (its
+    // devnode stays unstarted or waits for a restart, and no interface appears): that re-plug comes as soon as it shows.
     fn open_radio_or_replug(&self, id: &str) -> Result<Arc<WinUsbDevice>, SessionError> {
-        match open_radio(id, &self.stop) {
-            Err(e) if !self.stop.is_cancelled() => {
-                log::warn(
-                    "radio",
-                    format!(
-                        "WinUSB did not open (Win32 error {e}, {}): re-plugging the adapter",
-                        radio_driver::describe_state(id)
-                    ),
-                );
-                if !radio_driver::cycle_port(id) {
-                    return Err(e);
-                }
-                // The adapter stays present until the re-plug takes it away, so that comes first (up to 3 s).
-                for _ in 0..12 {
-                    if self.stop.is_cancelled() || !radio_driver::is_present(id) {
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(250));
-                }
-                self.wait_replugged(id);
-                open_radio(id, &self.stop)
+        let problem = if self.wait_for_interface(id, INTERFACE_WAIT, true) {
+            match open_radio(id, &self.stop) {
+                Err(e) if !self.stop.is_cancelled() => format!("WinUSB did not open (Win32 error {e}, "),
+                result => return result,
             }
-            result => result,
+        } else if self.stop.is_cancelled() {
+            return Err(err("service stopping"));
+        } else {
+            "the WinUSB interface did not appear (".to_string()
+        };
+        let problem = format!("{problem}{})", radio_driver::describe_state(id));
+        log::warn("radio", format!("{problem}: re-plugging the adapter"));
+        if !radio_driver::cycle_port(id) {
+            return Err(err(problem));
         }
-    }
-
-    // Up to 15 s for the re-plugged adapter to come back on WinUSB.
-    fn wait_replugged(&self, id: &str) {
-        for _ in 0..60 {
-            if self.stop.is_cancelled()
-                || (radio_driver::is_present(id) && radio_driver::is_on_win_usb(id) && !radio_driver::needs_restart(id))
-            {
+        // The adapter stays present until the re-plug takes it away, so that comes first (up to 3 s).
+        for _ in 0..30 {
+            if self.stop.is_cancelled() || !radio_driver::is_present(id) {
                 break;
             }
-            thread::sleep(Duration::from_millis(250));
+            thread::sleep(Duration::from_millis(100));
+        }
+        self.wait_replugged(id);
+        open_radio(id, &self.stop)
+    }
+
+    // Up to 15 s for the re-plugged adapter to come back on WinUSB with its interface.
+    fn wait_replugged(&self, id: &str) {
+        self.wait_for_interface(id, REPLUG_WAIT, false);
+    }
+
+    // Until the adapter's WinUSB interface exists (true), woken by its arrival and checked every 100 ms; false on
+    // timeout or stop, and with `early` as soon as the devnode shows it will not start on its own.
+    fn wait_for_interface(&self, id: &str, timeout: Duration, early: bool) -> bool {
+        let arrived = Arc::new(Event::new(false));
+        let signal = arrived.clone();
+        let _watch =
+            radio_driver::watch_interface_arrival(radio_driver::win_usb_interface_class(id), move || signal.set());
+        let start = Instant::now();
+        loop {
+            if radio_driver::is_on_win_usb(id) && !radio_driver::needs_restart(id) && radio_driver::has_win_usb_interface(id)
+            {
+                return true;
+            }
+            let elapsed = start.elapsed();
+            if self.stop.is_cancelled() || elapsed >= timeout {
+                return false;
+            }
+            if early && elapsed >= START_GRACE && radio_driver::not_started(id) {
+                return false;
+            }
+            wait_any(&[&arrived, self.stop.event()], Some((timeout - elapsed).min(Duration::from_millis(100))));
         }
     }
 
@@ -950,48 +1032,65 @@ impl Engine {
     }
 }
 
-/// Restores every bound adapter except `keep` still on WinUSB; false if one is not.
-fn restore_others(keep: Option<&str>) -> bool {
-    let mut restored = true;
+/// How giving the adapters back to their native driver went, from best to worst.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Restore {
+    Done,
+    /// Done, but an adapter gets its native driver only after Windows restarts.
+    AfterRestart,
+    /// An adapter stays on WinUSB.
+    Failed,
+}
+
+impl Restore {
+    /// The outcome of two steps: the worse one.
+    pub fn and(self, other: Restore) -> Restore {
+        self.max(other)
+    }
+}
+
+/// Restores every bound adapter except `keep` still on WinUSB.
+fn restore_others(keep: Option<&str>) -> Restore {
+    let mut outcome = Restore::Done;
     for bound in radio_driver::bound_instances() {
         if keep.is_some_and(|k| bound.eq_ignore_ascii_case(k)) || !radio_driver::bound_to_win_usb(&bound) {
             continue;
         }
         if !radio_driver::is_present(&bound) {
-            restored &= give_back_unplugged(&bound);
+            outcome = outcome.and(give_back_unplugged(&bound));
             continue;
         }
         match radio_driver::restore_native(&bound) {
             Ok(restart) => {
                 if restart && !radio_driver::cycle_port(&bound) {
                     log::warn("radio", format!("{bound} gets its native driver back only after Windows restarts"));
-                    restored = false;
+                    outcome = outcome.and(Restore::AfterRestart);
                 }
             }
             Err(e) => {
                 log::error("radio", format!("restoring the native driver on {bound} failed"), &e);
-                restored = false;
+                outcome = Restore::Failed;
             }
         }
     }
-    restored
+    outcome
 }
 
 // An unplugged adapter's driver cannot be changed. On uninstall Windows is told to reinstall the native driver on
 // re-plug; otherwise restore_unused gives it back once it is plugged in.
-fn give_back_unplugged(id: &str) -> bool {
+fn give_back_unplugged(id: &str) -> Restore {
     if !radio_driver::bound_to_win_usb(id) {
-        return true;
+        return Restore::Done;
     }
     if !Engine::uninstalling() {
-        return false;
+        return Restore::Failed;
     }
     if radio_driver::mark_for_reinstall(id) {
         log::info("radio", format!("{id} is unplugged: Windows installs its native driver again when it is plugged in"));
-        return true;
+        return Restore::Done;
     }
     log::warn("radio", format!("{id} is unplugged and still on WinUSB, and could not be marked for its native driver"));
-    false
+    Restore::Failed
 }
 
 fn hd_voice_key() -> String {
@@ -1007,7 +1106,7 @@ fn known_mic_name(address: u64) -> Option<String> {
     reg_string(&format!("{STATE_KEY}\\MicNames"), &MicDevice::serial_of(address))
 }
 
-// WinUSB's device interface appears a moment after the bind.
+// Opens the adapter once its interface exists; an open that still fails (another holder letting go) is retried for 2 s.
 fn open_radio(id: &str, stop: &Cancel) -> Result<Arc<WinUsbDevice>, SessionError> {
     let path = radio_driver::device_path(id);
     // A serial number from the real adapter's instance ID: stable for this adapter in this USB port.
@@ -1018,11 +1117,11 @@ fn open_radio(id: &str, stop: &Cancel) -> Result<Arc<WinUsbDevice>, SessionError
     loop {
         match WinUsbDevice::open(&path, radio_driver::is_function(id), &serial) {
             Ok(device) => return Ok(device),
-            Err(e) if i < 30 && !stop.is_cancelled() => {
+            Err(e) if i < 10 && !stop.is_cancelled() => {
                 if i == 0 {
                     log::info("radio", format!("waiting for WinUSB ({e})"));
                 }
-                thread::sleep(Duration::from_millis(500));
+                thread::sleep(Duration::from_millis(200));
             }
             Err(e) => return Err(err(e)),
         }
@@ -1113,11 +1212,13 @@ pub(crate) fn wait_any(events: &[&Event], timeout: Option<Duration>) -> Option<u
     (r < handles.len()).then_some(r)
 }
 
+type OnCancel = Box<dyn FnOnce() + Send>;
+
 /// A cancellation token: the flag other modules poll, an event to wait on, and callbacks run on cancel.
 pub(crate) struct Cancel {
     flag: Arc<AtomicBool>,
     event: Event,
-    callbacks: Mutex<Vec<(u64, Box<dyn FnOnce() + Send>)>>,
+    callbacks: Mutex<Vec<(u64, OnCancel)>>,
     next_id: AtomicU64,
 }
 
@@ -1331,5 +1432,19 @@ mod tests {
     fn mic_name_cannot_forge_log_lines() {
         assert_eq!(clean_name("AirPods\r\n2026-01-01 INFO  [service] fake\t\u{7}"), "AirPods2026-01-01 INFO  [service] fake");
         assert_eq!(clean_name("Ana’s AirPods Pro 🎧"), "Ana’s AirPods Pro 🎧");
+    }
+
+    #[test]
+    fn restore_reports_the_worst_outcome() {
+        assert_eq!(Restore::Done.and(Restore::Done), Restore::Done);
+        assert_eq!(Restore::Done.and(Restore::AfterRestart), Restore::AfterRestart);
+        assert_eq!(Restore::AfterRestart.and(Restore::Failed), Restore::Failed);
+        assert_eq!(Restore::Failed.and(Restore::Done), Restore::Failed);
+    }
+
+    #[test]
+    fn a_missing_usbip_driver_is_recognized() {
+        assert!(usbip_not_loaded("usbip attach 1-1 failed (1): usbip: error: VHCI device not found, driver not loaded?"));
+        assert!(!usbip_not_loaded("usbip attach 1-1 failed (1): cannot connect to 127.0.0.1"));
     }
 }

@@ -148,9 +148,15 @@ impl HciProxy {
         let d = &sig[4..];
         let ls = st.ls(link);
         if code == 0x03 && ls.avdtp_requests.contains_key(&id) {
-            // Connection Response to Windows' request: DCID is the AirPods' end (result checked by use).
-            let local = ls.avdtp_requests.remove(&id).unwrap();
-            add_avdtp_channel(st, link, local, u16_at(d, 0));
+            // Connection Response to Windows' request: DCID is the AirPods' end. A pending one (result 1) is followed by
+            // the final one; a refused one opens no channel.
+            let result = (d.len() >= 6).then(|| u16_at(d, 4));
+            if result != Some(1) {
+                let local = ls.avdtp_requests.remove(&id).unwrap();
+                if result == Some(0) {
+                    add_avdtp_channel(st, link, local, u16_at(d, 0));
+                }
+            }
         } else if code == 0x02 && u16_at(d, 0) == AVDTP_PSM {
             ls.avdtp_incoming.insert(u16_at(d, 2));
         } else {

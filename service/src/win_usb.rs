@@ -10,7 +10,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use windows::{
@@ -20,7 +20,11 @@ use windows::{
         Storage::FileSystem::{CreateFileW, FILE_CREATION_DISPOSITION, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE},
         System::{
             IO::{CancelIoEx, OVERLAPPED},
-            Threading::{CreateEventW, GetCurrentThread, ResetEvent, SetThreadPriority, THREAD_PRIORITY_HIGHEST},
+            Threading::{
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateEventW, CreateWaitableTimerExW, GetCurrentThread, INFINITE,
+                ResetEvent, SetThreadPriority, SetWaitableTimer, THREAD_PRIORITY_HIGHEST, TIMER_ALL_ACCESS,
+                WaitForSingleObject,
+            },
             WindowsProgramming::QueryInterruptTimePrecise,
         },
     },
@@ -536,12 +540,30 @@ struct Pending {
     end: i64,
 }
 
-// Submit only: the next slot, whether Windows' start frames are milliseconds since boot (None until the first OUT
-// URB), and the frame after the last OUT URB.
+// The next slot and which slots WinUSB still uses (taken on submit, released by the completer), whether Windows' start
+// frames are milliseconds since boot (None until the first OUT URB), and the frame after the last OUT URB.
 struct SubmitState {
     next: usize,
+    busy: [bool; SLOTS],
     time_frames: Option<bool>,
     next_frame: i64,
+}
+
+impl SubmitState {
+    fn new() -> Self {
+        SubmitState { next: 0, busy: [false; SLOTS], time_frames: None, next_frame: 0 }
+    }
+
+    // The next slot in ring order, or None while it is still in flight (slots complete in order).
+    fn take_slot(&mut self) -> Option<usize> {
+        let slot = self.next;
+        if self.busy[slot] {
+            return None;
+        }
+        self.busy[slot] = true;
+        self.next = (slot + 1) % SLOTS;
+        Some(slot)
+    }
 }
 
 /// One isochronous pipe (Bluetooth SCO for Hands-Free). URBs go to WinUSB at once, so several are in flight as on a real
@@ -565,6 +587,7 @@ pub struct IsoPipe {
     completer_ended: (Mutex<bool>, Condvar),
     continuous_out: bool,
     state: Mutex<SubmitState>,
+    slot_freed: Condvar,
     urbs: AtomicI64,
     failed: AtomicI64,
     streaming: AtomicBool,
@@ -613,7 +636,8 @@ impl IsoPipe {
             completer: Mutex::new(None),
             completer_ended: (Mutex::new(false), Condvar::new()),
             continuous_out,
-            state: Mutex::new(SubmitState { next: 0, time_frames: None, next_frame: 0 }),
+            state: Mutex::new(SubmitState::new()),
+            slot_freed: Condvar::new(),
             urbs: AtomicI64::new(0),
             failed: AtomicI64::new(0),
             streaming: AtomicBool::new(false),
@@ -656,16 +680,32 @@ impl IsoPipe {
 
     /// Called under RadioLink's iso lock (Windows' URBs and the service's own silence).
     pub fn submit(&self, u: Arc<Urb>) {
-        let mut st = lock(&self.state);
-        let slot = st.next;
-        st.next = (st.next + 1) % SLOTS;
         let length = if u.is_in { u.packets.wrapping_mul(self.bytes_per_interval) } else { u.data.len() as i32 };
         if length > SLOT_SIZE as i32 || u.packets > MAX_PACKETS as i32 {
-            drop(st);
             log::warn("usb", format!("iso 0x{:02X} URB too large ({length} bytes, {} packets)", self.pipe, u.packets));
             (self.done)(u, usb_ip::EOVERFLOW, None);
             return;
         }
+        // A slot WinUSB still writes into is never reused: wait for its completion (the completer never takes the iso
+        // lock this runs under before releasing it).
+        let mut st = lock(&self.state);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let slot = loop {
+            if let Some(slot) = st.take_slot() {
+                break Some(slot);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if self.closing.load(Ordering::SeqCst) || left.is_zero() {
+                break None;
+            }
+            st = self.slot_freed.wait_timeout(st, left.min(Duration::from_millis(50))).unwrap_or_else(|e| e.into_inner()).0;
+        };
+        let Some(slot) = slot else {
+            drop(st);
+            log::warn("usb", format!("iso 0x{:02X}: no free slot", self.pipe));
+            (self.done)(u, usb_ip::ECONNRESET, None);
+            return;
+        };
         let ov = self.overlapped[slot];
         unsafe {
             let o = ov as *mut OVERLAPPED;
@@ -698,6 +738,7 @@ impl IsoPipe {
         if error != 0 {
             log::warn("usb", format!("iso 0x{:02X} submit failed, Win32 error {error}", self.pipe));
             self.streaming.store(false, Ordering::SeqCst);
+            self.release_slot(slot);
             (self.done)(u, usb_ip::EPROTO, None);
             return;
         }
@@ -706,10 +747,16 @@ impl IsoPipe {
         let sender = lock(&self.sender).clone();
         let sent = sender.is_some_and(|s| s.send(Pending { urb: u.clone(), slot, end }).is_ok());
         if !sent {
-            // Submitted after close; the pipe is aborted, so it ends as such.
+            // Submitted after close; the pipe is aborted, so it ends as such. The slot stays taken: WinUSB may still
+            // write into it, and nothing reuses a closed pipe.
             u.running.store(false, Ordering::SeqCst);
             (self.done)(u, usb_ip::ECONNRESET, None);
         }
+    }
+
+    fn release_slot(&self, slot: usize) {
+        lock(&self.state).busy[slot] = false;
+        self.slot_freed.notify_all();
     }
 
     // The frame an OUT URB runs in: the one Windows asked for while frame numbers are milliseconds since boot, else
@@ -745,7 +792,7 @@ impl IsoPipe {
             if ms <= 0 {
                 return;
             }
-            thread::sleep(Duration::from_millis(ms.min(50) as u64));
+            sleep_precise(Duration::from_millis(ms.min(50) as u64));
         }
     }
 
@@ -847,12 +894,14 @@ impl IsoPipe {
                     log::warn("usb", format!("iso 0x{:02X} transfer failed, Win32 error {error}{packet}", self.pipe));
                 }
                 self.streaming.store(false, Ordering::SeqCst);
+                self.release_slot(slot);
                 let status = if error == WinUsbDevice::ERROR_ABORTED { usb_ip::ECONNRESET } else { usb_ip::EPROTO };
                 (self.done)(u, status, None);
                 continue;
             }
             self.urbs.fetch_add(1, Ordering::SeqCst);
             if !u.is_in {
+                self.release_slot(slot);
                 self.wait_for_frame(end);
                 let result = if u.internal { None } else { Some(Self::out_result(&u)) };
                 (self.done)(u, 0, result);
@@ -870,6 +919,7 @@ impl IsoPipe {
             let offsets = d.iter().map(|p| p.Offset as i32).collect();
             let actual = d.iter().map(|p| p.Length as i32).collect();
             let status = d.iter().map(|p| p.Status).collect();
+            self.release_slot(slot);
             (self.done)(u, 0, Some(IsoResult { data, offsets, actual, status }));
         }
     }
@@ -896,11 +946,81 @@ impl IsoPipe {
     }
 }
 
+/// Sleeps with about 1 ms precision for the call audio and mic pacing, without raising the system-wide timer
+/// resolution (which costs battery while idle): a high-resolution waitable timer per thread.
+pub fn sleep_precise(d: Duration) {
+    thread_local! {
+        static TIMER: PreciseTimer = PreciseTimer::new();
+    }
+    TIMER.with(|t| t.sleep(d));
+}
+
+struct PreciseTimer(HANDLE);
+
+impl PreciseTimer {
+    fn new() -> Self {
+        let timer = unsafe {
+            CreateWaitableTimerExW(None, PCWSTR::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)
+        };
+        Self(timer.unwrap_or_else(|e| {
+            log::warn("usb", format!("high-resolution timer not available ({e}): pacing at the system timer resolution"));
+            HANDLE::default()
+        }))
+    }
+
+    fn sleep(&self, d: Duration) {
+        // Relative due time in 100 ns units.
+        let due = -((d.as_nanos() / 100).min(i64::MAX as u128) as i64);
+        if self.0.is_invalid() || unsafe { SetWaitableTimer(self.0, &due, 0, None, None, false) }.is_err() {
+            thread::sleep(d);
+            return;
+        }
+        unsafe { WaitForSingleObject(self.0, INFINITE) };
+    }
+}
+
+impl Drop for PreciseTimer {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn precise_sleep_is_close_to_a_millisecond() {
+        sleep_precise(Duration::from_millis(1));
+        let start = Instant::now();
+        for _ in 0..20 {
+            sleep_precise(Duration::from_millis(1));
+        }
+        // At the default 15.6 ms resolution 20 sleeps would take about 300 ms.
+        assert!(start.elapsed() < Duration::from_millis(150), "{:?}", start.elapsed());
+    }
+
     const HEADER: [u8; 9] = [9, 0x02, 0, 0, 3, 1, 0, 0xA0, 50];
+
+    #[test]
+    fn iso_slots_in_flight_are_never_reused() {
+        let mut st = SubmitState::new();
+        for i in 0..SLOTS {
+            assert_eq!(st.take_slot(), Some(i));
+        }
+        assert_eq!(st.take_slot(), None);
+        st.busy[1] = false;
+        // Slot 0 is next in ring order and still in flight.
+        assert_eq!(st.take_slot(), None);
+        st.busy[0] = false;
+        assert_eq!(st.take_slot(), Some(0));
+        assert_eq!(st.take_slot(), Some(1));
+        assert_eq!(st.take_slot(), None);
+    }
 
     #[test]
     fn function_config_keeps_and_renumbers_its_interfaces() {
