@@ -1,6 +1,6 @@
 Near is free software under the GNU General Public License, version 3 (see LICENSE).
 
-Near's service uses the usbip-win2 USB/IP client drivers (Microsoft-signed, installed separately): Copyright (c) 2021-2026 Vadym Hrynchyshyn, BSD 2-Clause License, https://github.com/vadimgrn/usbip-win2.
+Near's service uses the usbip-win2 USB/IP client drivers (Microsoft-signed; Near's setup runs usbip-win2's own unmodified installer): Copyright (c) 2021-2026 Vadym Hrynchyshyn, BSD 2-Clause License, https://github.com/vadimgrn/usbip-win2.
 
 The full license texts are in the licenses folder next to this file.
 

@@ -48,3 +48,29 @@ try {
     }
     foreach($bytes in $iconImages) { $writer.Write($bytes) }
 } finally { $writer.Dispose() }
+
+# Setup wizard art at 2x (Inno Setup scales it down): the side panel of the welcome and finish pages, and the mark
+# in the top corner of the other pages.
+$mark = New-NearBitmap 116
+try { $mark.Save((Join-Path $AssetRoot 'setup-mark.png'),[Drawing.Imaging.ImageFormat]::Png) } finally { $mark.Dispose() }
+$side = [Drawing.Bitmap]::new(328,628)
+$graphics = [Drawing.Graphics]::FromImage($side)
+try {
+    $graphics.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $graphics.TextRenderingHint = [Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+    $graphics.Clear([Drawing.Color]::FromArgb(35,103,89))
+    $soft = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(28,84,73))
+    $graphics.FillEllipse($soft,-120,380,420,420)
+    $graphics.FillEllipse($soft,170,-90,260,260)
+    $soft.Dispose()
+    $big = New-NearBitmap 132
+    try { $graphics.DrawImage($big,98,190,132,132) } finally { $big.Dispose() }
+    $font = [Drawing.Font]::new('Segoe UI Semibold',44,[Drawing.FontStyle]::Regular,[Drawing.GraphicsUnit]::Pixel)
+    $small = [Drawing.Font]::new('Segoe UI',17,[Drawing.FontStyle]::Regular,[Drawing.GraphicsUnit]::Pixel)
+    $center = [Drawing.StringFormat]::new(); $center.Alignment = [Drawing.StringAlignment]::Center
+    $graphics.DrawString('near',$font,[Drawing.Brushes]::White,[Drawing.RectangleF]::new(0,340,328,60),$center)
+    $mint = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(201,230,220))
+    $graphics.DrawString("Your AirPods,`nright here on Windows.",$small,$mint,[Drawing.RectangleF]::new(0,404,328,60),$center)
+    $mint.Dispose(); $center.Dispose(); $small.Dispose(); $font.Dispose()
+    $side.Save((Join-Path $AssetRoot 'setup-side.png'),[Drawing.Imaging.ImageFormat]::Png)
+} finally { $graphics.Dispose(); $side.Dispose() }

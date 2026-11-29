@@ -30,11 +30,9 @@ Your AirPods, with their full controls, on Windows. A small, free companion that
 
 ### Get started
 
-1. Install [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases), then restart your PC if its installer asks.
-2. Download Near and extract the ZIP to `C:\Program Files\Near`.
-3. Open a terminal as administrator in that folder and run `.\NearService.exe --install`.
-4. Pair your AirPods with this PC once in **Windows Bluetooth settings**.
-5. Run **Near.exe** and click the Near icon beside the clock.
+1. [Download the Near setup](https://github.com/jlbjulio/Near/releases/latest) and run it. It installs everything Near needs.
+2. Pair your AirPods with this PC once in **Windows Bluetooth settings**.
+3. Open Near from the Start menu and click the Near icon beside the clock.
 
 ### Requirements
 
