@@ -296,10 +296,13 @@ impl TrayApp {
     // hotkey for both switches between them.
     fn mic_mute_async(self: &Rc<Self>, group: &[String], pending: Pending, then: Then) {
         let title = self.text("mic.title");
-        let Some(was) = self.mic_mute.muted() else {
+        let Some(actual) = self.mic_mute.muted() else {
             return then(fail(title, self.text("osd.noMic")));
         };
+        // Toggle from the last requested mute while a set is in flight, before the worker publishes it.
+        let was = self.mic_mute_target.get().unwrap_or(actual);
         let mute = if group.len() == 2 { !was } else { group[0] == "micMute.on" };
+        let busy = self.mic_mute_target.replace(Some(mute)).is_some();
         let done = OsdItem {
             icon: if mute { "mic-off" } else { "mic-standard" },
             title: title.clone(),
@@ -307,16 +310,33 @@ impl TrayApp {
             tone: if mute { "off" } else { "on" },
         };
         pending(pending_of(&done));
+        if busy {
+            let app = self.clone();
+            self.mic_mute_queue.borrow_mut().push_back(Box::new(move || app.run_mic_mute(mute, title, done, then)));
+        } else {
+            self.run_mic_mute(mute, title, done, then);
+        }
+    }
+
+    fn run_mic_mute(self: &Rc<Self>, mute: bool, title: String, done: OsdItem, then: Then) {
         let mic_mute = self.mic_mute.clone();
         let app = self.clone();
         super::tray_app::off_ui(
             move || mic_mute.set(Some(mute)),
-            move |result| match result {
-                Ok(Some(_)) => then(Outcome { item: done, cue: Some(if mute { Cue::Off } else { Cue::On }) }),
-                Ok(None) => then(fail(title, app.text("osd.noMic"))),
-                Err(e) => {
-                    log::warn("hotkeys", format!("mic mute not set: error 0x{:08X}", e.code().0));
-                    then(fail(title, app.text("osd.micMuteFailed")))
+            move |result| {
+                match result {
+                    Ok(Some(_)) => then(Outcome { item: done, cue: Some(if mute { Cue::Off } else { Cue::On }) }),
+                    Ok(None) => then(fail(title, app.text("osd.noMic"))),
+                    Err(e) => {
+                        log::warn("hotkeys", format!("mic mute not set: error 0x{:08X}", e.code().0));
+                        then(fail(title, app.text("osd.micMuteFailed")))
+                    }
+                }
+                let next = app.mic_mute_queue.borrow_mut().pop_front();
+                if let Some(next) = next {
+                    next();
+                } else {
+                    app.mic_mute_target.set(None);
                 }
             },
         );

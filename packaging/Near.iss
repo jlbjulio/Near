@@ -737,6 +737,24 @@ begin
   end;
 end;
 
+// True only when the uninstaller runs as this session's signed-in user, so elevation under another admin keeps their settings.
+function IsSignedInUser: Boolean;
+var
+  Code: Integer;
+begin
+  Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -Command "try { ' +
+    '$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; ' +
+    '$sid = (Get-Process -Id $PID).SessionId; ' +
+    '$sids = @(Get-CimInstance Win32_Process -Filter (''SessionId='' + $sid) -ErrorAction Stop | ' +
+    'Where-Object Name -eq ''explorer.exe'' | ' +
+    'ForEach-Object { $r = Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction Stop; if ($r.ReturnValue -eq 0 -and $r.Sid) { $r.Sid } } | ' +
+    'Select-Object -Unique); ' +
+    'if ($sids.Count -eq 1 -and $sids[0] -eq $me) { exit 0 } } catch {} exit 1"',
+    '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  Log(Format('Uninstaller matches signed-in user: %d (code %d)', [Ord(Result), Code]));
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Code: Integer;
@@ -786,8 +804,8 @@ begin
     '', SW_HIDE, ewWaitUntilTerminated, Code);
   Log(Format('Logon tasks removed: %d', [Code]));
   RemoveRunValues;
-  // Silent uninstalls keep them.
-  if not UninstallSilent then
+  // Silent uninstalls and elevation under another account keep settings.
+  if (not UninstallSilent) and IsSignedInUser then
     RemoveSettings := MsgBox(FmtMessage(CustomMessage('RemoveSettings'), []), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
 end;
 

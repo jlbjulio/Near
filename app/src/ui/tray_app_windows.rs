@@ -380,6 +380,9 @@ impl TrayApp {
             w.write_boolean("visible", self.main_shown.get());
         });
         self.post_main(json);
+        if let Some(phase) = self.mic_test_phase.get() {
+            self.post_mic_test(phase);
+        }
         self.main_init_sent.set(true);
         if self.settings_reset_pending.get() {
             self.settings_reset_pending.set(false);
@@ -410,6 +413,8 @@ impl TrayApp {
         for stage in stages.into_iter().flatten() {
             self.post_main(stage);
         }
+        // A playing/done message dropped while hidden would otherwise leave the test button stuck.
+        self.post_mic_test(self.mic_test_phase.get().unwrap_or("done"));
         self.send_missed_toasts();
     }
 

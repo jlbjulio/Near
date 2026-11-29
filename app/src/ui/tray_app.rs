@@ -582,8 +582,11 @@ pub struct TrayApp {
     pub(super) mic_last: Cell<Option<crate::app_core::settings_store::MicMode>>,
     pub(super) mic_previous: Cell<Option<crate::app_core::settings_store::MicMode>>,
     pub(super) mic_mute: Arc<crate::ui::mic_mute::MicMute>,
-    // A mic test is recording or playing back.
-    pub(super) mic_testing: Cell<bool>,
+    // Last requested mute while a hotkey set is in flight, plus queued presses in FIFO order.
+    pub(super) mic_mute_target: Cell<Option<bool>>,
+    pub(super) mic_mute_queue: RefCell<VecDeque<Box<dyn FnOnce()>>>,
+    // Active mic test phase ("recording" or "playing"), replayed on refresh so a hidden page resets.
+    pub(super) mic_test_phase: Cell<Option<&'static str>>,
 
     // ---- TrayApp.Windows ----
     pub(super) app_icon: HICON,
@@ -712,7 +715,9 @@ impl TrayApp {
                 let shared = shared.clone();
                 crate::ui::mic_mute::MicMute::new(Box::new(move |_| shared.mark_dirty(Dirty::MIC)))
             },
-            mic_testing: Cell::new(false),
+            mic_mute_target: Cell::new(None),
+            mic_mute_queue: RefCell::new(VecDeque::new()),
+            mic_test_phase: Cell::new(None),
             app_icon: unsafe {
                 // Icon.ExtractAssociatedIcon(ProcessPath): the exe's icon resource 1 (build.rs).
                 LoadIconW(GetModuleHandleW(None).ok().map(Into::into), PCWSTR(1 as _)).unwrap_or_default()

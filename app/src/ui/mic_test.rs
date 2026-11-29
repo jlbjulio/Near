@@ -14,19 +14,21 @@ use std::{
 use windows::Win32::{
     Media::Audio::{
         AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient, IAudioClient, IAudioRenderClient, WAVEFORMATEX,
-        eMultimedia, eRender,
+        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE, IAudioCaptureClient, IAudioClient,
+        IAudioRenderClient, IMMDevice, IMMDeviceEnumerator, WAVEFORMATEX, eMultimedia, eRender,
     },
     Media::Multimedia::WAVE_FORMAT_IEEE_FLOAT,
-    System::Com::CLSCTX_ALL,
+    System::Com::{CLSCTX_ALL, CoTaskMemFree},
 };
 
 pub const RECORD: Duration = Duration::from_secs(5);
 // The mic starts when the first app records: until the AirPods' voice arrives the endpoint gives silence, which is
 // not counted, up to this long.
 const START_LIMIT: Duration = Duration::from_secs(4);
-// The AirPods take about a second to go back from the mic to stereo, which would swallow the start.
-const PLAYBACK_LEAD: Duration = Duration::from_millis(1200);
+// Mic pipeline holds STOP 1.5 s and waits 3 s before reconnecting A2DP (~2 s off), so wait up to 8 s for output to settle.
+const PLAYBACK_WAIT: Duration = Duration::from_secs(8);
+const OUTPUT_STABLE: Duration = Duration::from_millis(500);
+const OUTPUT_POLL: Duration = Duration::from_millis(100);
 const RATE: u32 = 48000;
 // 100 ns units.
 const BUFFER: i64 = 5_000_000;
@@ -48,15 +50,25 @@ impl From<windows::core::Error> for MicTestError {
 impl TrayApp {
     /// The mic page's test: "micTest" messages carry the phase (recording, playing, then done, noMic or failed).
     pub(super) fn mic_test(self: &Rc<Self>) {
-        if self.mic_testing.replace(true) {
+        if self.mic_test_phase.get().is_some() {
             return;
         }
+        self.mic_test_phase.set(Some("recording"));
         self.post_mic_test("recording");
         let app = self.clone();
         off_ui(
-            || run(|| post_app(|app| app.post_mic_test("playing"))),
+            || {
+                run(|| {
+                    post_app(|app| {
+                        if app.mic_test_phase.get().is_some() {
+                            app.mic_test_phase.set(Some("playing"));
+                            app.post_mic_test("playing");
+                        }
+                    });
+                })
+            },
             move |result| {
-                app.mic_testing.set(false);
+                app.mic_test_phase.set(None);
                 let phase = match result {
                     Ok(()) => "done",
                     Err(MicTestError::NoMic) => "noMic",
@@ -70,12 +82,12 @@ impl TrayApp {
         );
     }
 
-    fn post_mic_test(&self, phase: &str) {
+    pub(super) fn post_mic_test(&self, phase: &str) {
         self.post_main(self.message("micTest", |w| w.write_string("phase", phase)));
     }
 }
 
-/// Records, calls `recorded`, plays back. Blocking for about 12 s: off the UI thread.
+/// Records, calls `recorded`, plays back. Blocking for up to ~18 s: off the UI thread.
 pub fn run(recorded: impl FnOnce()) -> Result<(), MicTestError> {
     native::ensure_mta()?;
     let Some(mic) = mic_mute::find_near_mic()? else {
@@ -83,10 +95,54 @@ pub fn run(recorded: impl FnOnce()) -> Result<(), MicTestError> {
     };
     let samples = record(&mic)?;
     recorded();
-    std::thread::sleep(PLAYBACK_LEAD);
-    let output = native::create_enumerator().and_then(|e| unsafe { e.GetDefaultAudioEndpoint(eRender, eMultimedia) })?;
+    let output = wait_for_output()?;
     play(&output, &samples)?;
     Ok(())
+}
+
+fn default_render(enumerator: &IMMDeviceEnumerator) -> Option<(IMMDevice, String)> {
+    unsafe {
+        let device = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
+        if device.GetState().ok()?.0 != DEVICE_STATE_ACTIVE.0 {
+            return None;
+        }
+        let id = device.GetId().ok()?;
+        let text = id.to_string().ok();
+        CoTaskMemFree(Some(id.0.cast()));
+        Some((device, text?))
+    }
+}
+
+// Waits for the default render endpoint to recover and stay active after A2DP reconnects, bounded by PLAYBACK_WAIT.
+fn wait_for_output() -> windows::core::Result<IMMDevice> {
+    let enumerator = native::create_enumerator()?;
+    let initial = default_render(&enumerator).map(|(_, id)| id);
+    let started = Instant::now();
+    let mut dropped = initial.is_none();
+    let mut stable_id: Option<String> = None;
+    let mut stable_since = started;
+    while started.elapsed() < PLAYBACK_WAIT {
+        if let Some((device, id)) = default_render(&enumerator) {
+            if initial.as_deref() != Some(id.as_str()) {
+                dropped = true;
+            }
+            if dropped && (initial.is_none() || initial.as_deref() == Some(id.as_str())) {
+                if stable_id.as_deref() != Some(id.as_str()) {
+                    stable_id = Some(id);
+                    stable_since = Instant::now();
+                } else if stable_since.elapsed() >= OUTPUT_STABLE {
+                    return Ok(device);
+                }
+            } else {
+                stable_id = None;
+            }
+        } else {
+            dropped = true;
+            stable_id = None;
+        }
+        std::thread::sleep(OUTPUT_POLL);
+    }
+    unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) }
 }
 
 // 32-bit float mono at 48 kHz; Windows converts from and to the device formats.
