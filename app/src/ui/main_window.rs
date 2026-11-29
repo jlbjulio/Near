@@ -5,6 +5,7 @@ use crate::ui::web_pane::WebPane;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    time::{Duration, Instant},
 };
 use windows::{
     Win32::{
@@ -30,6 +31,9 @@ pub struct MainWindow {
     disposed: Cell<bool>,
     close_requested: RefCell<Option<Rc<dyn Fn()>>>,
     height_changed: RefCell<Option<Rc<dyn Fn(f64)>>>,
+    minimized_changed: RefCell<Option<Rc<dyn Fn(bool)>>>,
+    minimized: Cell<bool>,
+    deactivated_at: Cell<Option<Instant>>,
 }
 
 impl MainWindow {
@@ -48,6 +52,9 @@ impl MainWindow {
             disposed: Cell::new(false),
             close_requested: RefCell::new(None),
             height_changed: RefCell::new(None),
+            minimized_changed: RefCell::new(None),
+            minimized: Cell::new(false),
+            deactivated_at: Cell::new(None),
         });
         // FormBorderStyle.Sizable without the maximize box; WinForms adds the clip styles and WS_EX_APPWINDOW.
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
@@ -86,6 +93,19 @@ impl MainWindow {
     /// The user finished resizing; new height in DIPs. Single subscriber (TrayApp).
     pub fn set_height_changed(&self, handler: Box<dyn Fn(f64)>) {
         *self.height_changed.borrow_mut() = Some(Rc::from(handler));
+    }
+
+    /// Minimized (true) or restored (false). Single subscriber (TrayApp).
+    pub fn set_minimized_changed(&self, handler: Box<dyn Fn(bool)>) {
+        *self.minimized_changed.borrow_mut() = Some(Rc::from(handler));
+    }
+
+    /// In the foreground, or it was until the click on the tray icon that is being handled: the click activates the
+    /// taskbar first.
+    pub fn was_foreground(&self) -> bool {
+        const TRAY_CLICK: Duration = Duration::from_millis(500);
+        native_ui::is_foreground_window(self.handle())
+            || self.deactivated_at.get().is_some_and(|at| at.elapsed() < TRAY_CLICK)
     }
 
     fn dpi_scale(&self) -> f32 {
@@ -256,6 +276,13 @@ impl WindowProc for MainWindow {
             // OnResize.
             WM_SIZE => {
                 self.pane.set_bounds(self.pane_bounds());
+                let minimized = wparam.0 == SIZE_MINIMIZED as usize;
+                if minimized != self.minimized.replace(minimized) {
+                    let handler = self.minimized_changed.borrow().clone();
+                    if let Some(handler) = handler {
+                        handler(minimized);
+                    }
+                }
                 None
             }
             // OnMove.
@@ -265,7 +292,12 @@ impl WindowProc for MainWindow {
             }
             // OnActivated.
             WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 != WA_INACTIVE => {
+                self.deactivated_at.set(None);
                 self.pane.focus();
+                None
+            }
+            WM_ACTIVATE => {
+                self.deactivated_at.set(Some(Instant::now()));
                 None
             }
             WM_ERASEBKGND => Some(native_ui::erase_background(hwnd, HDC(wparam.0 as *mut _), self.background.get())),

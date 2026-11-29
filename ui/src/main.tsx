@@ -88,17 +88,20 @@ const back = (): void => {
 let titlebar!: HTMLDivElement;
 let fitted = 0;
 let backBtn!: HTMLButtonElement;
-let pageTitle!: HTMLSpanElement;
-let appTitle!: HTMLDivElement;
+// The page's h1; it takes the focus on a forward navigation, so a screen reader reads the new page first.
+let pageTitle!: HTMLHeadingElement;
+let appTitle!: HTMLHeadingElement;
 let body!: HTMLDivElement;
 let announce!: HTMLDivElement;
-const toast = createToast((action, id) => {
+const toast = createToast((action, id, device) => {
   if (action === 'openSettings') {
     post({ type: 'openBluetoothSettings' });
   } else if (id === 'bluetoothNative') {
     post({ type: 'retryBluetooth' });
+  } else if (id === 'updateDownloadFailed' || id === 'updateInstallFailed') {
+    post({ type: 'updateNow' });
   } else {
-    const id = store.toastDevice ?? store.selected;
+    const id = device ?? store.selected;
     if (id !== null) {
       post({ type: action === 'tryAgain' ? 'connect' : 'reconnect', id });
     }
@@ -130,11 +133,11 @@ const shell = (
       >
         <Icon name="chevron-left" />
       </button>
-      <span class="n-titlebar__title" hidden ref={pageTitle} />
-      <div class="n-titlebar__app" ref={appTitle}>
+      <h1 class="n-titlebar__title" tabindex="-1" hidden ref={pageTitle} />
+      <h1 class="n-titlebar__app" ref={appTitle}>
         <NearMark />
         <span class="nm-wordmark" l:text="app.name" />
-      </div>
+      </h1>
       <div class="n-titlebar__caps">
         <button
           type="button"
@@ -240,7 +243,7 @@ const renderPage = (): void => {
     dirty.delete(section);
   }
   if (navDir > 0 && ROUTES[top].title) {
-    backBtn.focus();
+    pageTitle.focus();
   } else if (navDir < 0 && left) {
     b.page.returnFocus?.(left)?.focus();
   }
@@ -277,10 +280,12 @@ const render = (): void => {
     store.announce = '';
     announcer(text);
   }
-  if (store.toast) {
-    toast.show(store.toast, store.toastCode);
+  if (store.toasts.length) {
+    for (const { id, code, device } of store.toasts) {
+      toast.show(id, code, device);
+    }
     shell.insertBefore(toast.el, announce);
-    store.toast = null;
+    store.toasts.length = 0;
   }
   if (store.relabel) {
     store.relabel = false;

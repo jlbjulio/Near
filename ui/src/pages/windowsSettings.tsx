@@ -1,7 +1,14 @@
 import { Note } from '../components/common';
 import { createSegmented } from '../components/segmented';
 import { createSwitchRow, type SwitchRow } from '../components/switchRow';
-import { setChecked, setDisabled, setHidden, setText } from '../dom';
+import {
+  isBlocked,
+  setBlocked,
+  setChecked,
+  setDisabled,
+  setHidden,
+  setText,
+} from '../dom';
 import { post } from '../host';
 import { t } from '../i18n';
 import { Icon, Spinner } from '../icons';
@@ -256,8 +263,17 @@ export const createWindowsSettings = (ctx: Ctx): Page => {
                 class="n-btn n-btn--secondary"
                 ref={updateBtn}
                 onclick={() => {
+                  if (isBlocked(updateBtn)) {
+                    return;
+                  }
+                  const u = store.update;
                   post({
-                    type: store.update.available ? 'updateNow' : 'checkUpdate',
+                    type:
+                      u.status === 'downloading'
+                        ? 'cancelUpdate'
+                        : u.available
+                          ? 'updateNow'
+                          : 'checkUpdate',
                   });
                 }}
               />
@@ -320,8 +336,17 @@ export const createWindowsSettings = (ctx: Ctx): Page => {
     const busy = u.status === 'checking';
     setText(versionText, t('update.version', { version: u.version }));
     setText(updateStatus, updateText());
-    setText(updateBtn, t(u.available ? 'update.now' : 'update.check'));
-    setDisabled(updateBtn, busy);
+    setText(
+      updateBtn,
+      t(
+        u.status === 'downloading'
+          ? 'update.cancel'
+          : u.available
+            ? 'update.now'
+            : 'update.check',
+      ),
+    );
+    setBlocked(updateBtn, busy);
   };
 
   return {

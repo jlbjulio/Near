@@ -6,7 +6,7 @@ use crate::{
         connection_manager::{ConnectionManager, KnownDevice, SignalError},
         log, mac, native,
         settings_store::{HostSettings, MicConfig, MicMode},
-        startup_registration, updater,
+        startup_registration,
     },
     audio::{
         mic_catalog,
@@ -251,6 +251,13 @@ impl TrayApp {
                     self.run_command(Box::new(move |s, ct| s.set_tone_volume(volume, ct)), Dirty::SETTINGS);
                 }
             }
+            "setAdaptiveStrength" => {
+                if let Some(v) = value.as_f64() {
+                    let strength = v.round_ties_even().clamp(0., 100.) as u8;
+                    self.run_command(Box::new(move |s, ct| s.set_adaptive_strength(strength, ct)), Dirty::SETTINGS);
+                }
+            }
+            "micTest" => self.mic_test(),
             "setHostSetting" if id != 0 => self.set_host_setting(id, m.name.as_deref(), value),
             "setStemModes" if id != 0 && m.modes.is_some() => self.set_stem_modes(id, m.modes.as_deref().unwrap_or_default()),
             "setMicModes" => {
@@ -341,10 +348,8 @@ impl TrayApp {
                 }
             }
             "setStartup" => {
-                if let Some(on) = as_bool(value)
-                    && !set_startup(on)
-                {
-                    self.send_startup_pref();
+                if let Some(on) = as_bool(value) {
+                    self.set_startup(on);
                 }
             }
             "setLanguage" => {
@@ -370,14 +375,9 @@ impl TrayApp {
                 }
             }
             "checkUpdate" => self.check_update(true),
-            // Near installs from its release zip: "Update now" opens the release page.
-            "updateNow" | "openReleaseNotes" => {
-                let url = self.update.borrow().notes_url.clone();
-                if updater::is_release_page(&url) {
-                    launch(&url);
-                }
-                self.send_update();
-            }
+            "updateNow" => self.start_update(),
+            "cancelUpdate" => self.cancel_update(),
+            "openReleaseNotes" => self.open_release_page(),
             "dismissUpdate" => {
                 let available = self.update.borrow().available.clone();
                 if !available.is_empty() {
@@ -431,6 +431,11 @@ impl TrayApp {
                 }
             }
             "popupSize" => self.on_popup_size(m.height),
+            "announce" => {
+                if let (Some(popup), Some(text)) = (self.popup.borrow().as_ref(), m.value.as_str()) {
+                    crate::ui::uia::announce(popup.handle(), text);
+                }
+            }
             _ => {}
         }
     }
@@ -479,6 +484,11 @@ impl TrayApp {
     }
 
     fn connect_core_step(self: &Rc<Self>, address: u64, then: Box<dyn FnOnce(Option<&'static str>)>) {
+        // Cancel pressed while a Disconnect was still being waited for.
+        if self.cancelled.borrow().contains(&address) {
+            self.connect_core_done(address, None, then);
+            return;
+        }
         let a = mac::format(address);
         let offer_state = self.offer_by_address.borrow().get(&address).map(|o| o.state);
         let app = self.clone();
@@ -572,7 +582,8 @@ impl TrayApp {
         off_ui(
             move || {
                 mic.stop_stream_async();
-                connections.disconnect_async()
+                // Checked again under the core's gate: a switch meanwhile never disconnects another pair.
+                connections.disconnect_pair_async(address)
             },
             move |ok| {
                 log::info("ui", format!("disconnect {}: {ok}, reconnect={reconnect}", mac::format(address)));
@@ -861,6 +872,9 @@ impl TrayApp {
         w.write_string("version", env!("CARGO_PKG_VERSION"));
         w.write_string_or_null("available", Some(u.available.as_str()).filter(|a| !a.is_empty()));
         w.write_string("status", MessageWriter::camel(u.status));
+        w.write_number("progress", u.progress);
+        // Without a signed setup "Update now" opens the release page instead.
+        w.write_boolean("oneClick", u.release.as_ref().is_some_and(|r| r.setup.is_some()));
         w.write_boolean("checked", u.checked);
         w.write_string_or_null("dismissed", self.prefs.borrow().dismissed_update.as_deref());
         w.write_end_object();
@@ -892,9 +906,22 @@ impl TrayApp {
     }
 
     // Tray "Start with Windows": the window's switch gets the new value.
-    pub(super) fn toggle_startup_from_tray(&self) {
-        set_startup(!startup_registration::is_enabled());
-        self.send_startup_pref();
+    pub(super) fn toggle_startup_from_tray(self: &Rc<Self>) {
+        self.set_startup(!startup_registration::is_enabled());
+    }
+
+    // schtasks takes a moment, so off the UI thread; the window's switch then gets the real state either way.
+    fn set_startup(self: &Rc<Self>, enabled: bool) {
+        let app = self.clone();
+        off_ui(
+            move || startup_registration::set_enabled(enabled),
+            move |result| {
+                if let Err(e) = result {
+                    log::warn("ui", format!("startup registration not changed: {e}"));
+                }
+                app.send_startup_pref();
+            },
+        );
     }
 
     // "" = Same as Windows. Both pages relabel in place; the tray and notifications read labels on use.
@@ -1052,18 +1079,7 @@ fn open_legal(license: bool) {
     launch(&path.to_string_lossy());
 }
 
-/// False when Windows refused the change.
-pub(super) fn set_startup(enabled: bool) -> bool {
-    match startup_registration::set_enabled(enabled) {
-        Ok(()) => true,
-        Err(e) => {
-            log::warn("ui", format!("startup registration not changed: {e}"));
-            false
-        }
-    }
-}
-
-fn launch(target: &str) {
+pub(super) fn launch(target: &str) {
     let result = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(target), None, None, SW_SHOWNORMAL) };
     // Values up to 32 are errors (no handler registered for the target, among others).
     if result.0 as usize <= 32 {

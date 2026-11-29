@@ -477,7 +477,6 @@ impl SettingsStore {
     }
 
     /// Near attached or remembered this pair at some time (settings, model or proximity keys stored).
-    #[allow(dead_code)] // Used by ConnectionManager::is_airpods, which main.rs wires.
     pub fn is_known(&self, address: u64) -> bool {
         let data = self.lock();
         data.devices.contains_key(&address) || data.models.contains_key(&address) || data.keys.contains_key(&address)
@@ -1472,6 +1471,9 @@ fn load_pod(value: &Value) -> JResult<PodSettings> {
         tone_volume: init_prop(map, "toneVolume", |v| {
             read_nullable(v, |v| v.as_u64().and_then(|n| u8::try_from(n).ok()).ok_or_else(|| type_error("Byte", v)))
         })?,
+        adaptive_strength: init_prop(map, "adaptiveStrength", |v| {
+            read_nullable(v, |v| v.as_u64().and_then(|n| u8::try_from(n).ok()).ok_or_else(|| type_error("Byte", v)))
+        })?,
         hearing_aid_enrolled: flag("hearingAidEnrolled")?,
         hearing_aid_enabled: init_prop(map, "hearingAidEnabled", read_bool)?,
         media_assist_calls: flag("mediaAssistCalls")?,
@@ -1488,6 +1490,7 @@ fn pod_to_json(pod: &PodSettings) -> Value {
         "pressSpeed": pod.press_speed.map(|s| enum_name(s as u32, PRESS_SPEED_NAMES)),
         "holdDuration": pod.hold_duration.map(|d| enum_name(d as u32, HOLD_DURATION_NAMES)),
         "toneVolume": pod.tone_volume,
+        "adaptiveStrength": pod.adaptive_strength,
         "hearingAidEnrolled": pod.hearing_aid_enrolled,
         "hearingAidEnabled": pod.hearing_aid_enabled,
         "mediaAssistCalls": pod.media_assist_calls,

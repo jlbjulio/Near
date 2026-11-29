@@ -27,9 +27,9 @@ pub enum HotkeyStatus {
 }
 
 // Groups of a shortcut run in this order, and the first one's sound plays: noise, mic, then on/off settings.
-const ACTIONS: [&str; 26] = [
+const ACTIONS: [&str; 28] = [
     "noise.cycle", "noise.off", "noise.transparency", "noise.adaptive", "noise.noiseCancellation",
-    "mic.cycle", "mic.standard", "mic.voiceIsolation", "mic.wideSpectrum",
+    "mic.cycle", "mic.standard", "mic.voiceIsolation", "mic.wideSpectrum", "micMute.on", "micMute.off",
     "mixer.on", "mixer.off", "lowLatency.on", "lowLatency.off", "lowLatencyMic.on", "lowLatencyMic.off",
     "handsFree.on", "handsFree.off", "conversation.on", "conversation.off", "hearingAid.on", "hearingAid.off",
     "mediaAssist.on", "mediaAssist.off", "connection.on", "connection.off",
@@ -40,14 +40,16 @@ const FIRST_ID: i32 = 100;
 const WIN_ALT: i32 = (native_ui::MOD_WIN | native_ui::MOD_ALT) as i32;
 const POPUP_SHORTCUT: Shortcut = Shortcut { vk: 0x41, mods: (native_ui::MOD_WIN | native_ui::MOD_SHIFT) as i32 };
 
-// Win+Alt combinations are rarely used by apps, so they seldom take over an app's own keys. Low mic latency gets
-// one key for both Turn on and Turn off, so it toggles.
+// Win+Alt combinations are rarely used by apps, so they seldom take over an app's own keys. Low mic latency and the
+// mic mute get one key for both Turn on and Turn off, so it toggles.
 fn defaults() -> HashMap<String, Shortcut> {
     HashMap::from([
         ("noise.cycle".to_string(), Shortcut { vk: 0x4E, mods: WIN_ALT }),
         ("mic.cycle".to_string(), Shortcut { vk: 0x56, mods: WIN_ALT }),
         ("lowLatencyMic.on".to_string(), Shortcut { vk: 0x4C, mods: WIN_ALT }),
         ("lowLatencyMic.off".to_string(), Shortcut { vk: 0x4C, mods: WIN_ALT }),
+        ("micMute.on".to_string(), Shortcut { vk: 0x4D, mods: WIN_ALT }),
+        ("micMute.off".to_string(), Shortcut { vk: 0x4D, mods: WIN_ALT }),
     ])
 }
 

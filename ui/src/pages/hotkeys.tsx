@@ -132,6 +132,7 @@ const GROUPS: GroupDef[] = [
       },
     ],
   },
+  toggle('hotkeys.micMute', 'micMute.on', 'micMute.off'),
   toggle('mixer.title', 'mixer.on', 'mixer.off'),
   toggle('windows.latency', 'lowLatency.on', 'lowLatency.off'),
   toggle('windows.latencyMic', 'lowLatencyMic.on', 'lowLatencyMic.off'),

@@ -5,7 +5,9 @@ import { createDeviceMenu } from '../components/deviceMenu';
 import { createSegmented } from '../components/segmented';
 import { createSwitchRow, type SwitchRow } from '../components/switchRow';
 import {
+  isBlocked,
   setAttr,
+  setBlocked,
   setChecked,
   setClass,
   setDisabled,
@@ -180,6 +182,8 @@ export const createHome = (ctx: Ctx): Page => {
   let updateNote!: HTMLElement;
   let updateNoteText!: HTMLParagraphElement;
   let updateNow!: HTMLButtonElement;
+  let updateNowLabel!: HTMLSpanElement;
+  let updateCancelLabel!: HTMLSpanElement;
   let status!: HTMLSpanElement;
   let statusText!: HTMLSpanElement;
   let hint!: HTMLParagraphElement;
@@ -440,14 +444,25 @@ export const createHome = (ctx: Ctx): Page => {
           class="n-btn n-btn--primary n-update__now"
           ref={updateNow}
           onclick={() => {
+            if (isBlocked(updateNow)) {
+              return;
+            }
+            if (store.update.status === 'downloading') {
+              post({ type: 'cancelUpdate' });
+              return;
+            }
             post({ type: 'updateNow' });
-            // Shows busy right away, until the service reports its own status.
-            store.update.status = 'checking';
-            ctx.update('update');
+            if (store.update.oneClick) {
+              // Shows the download right away, until the host reports its progress.
+              store.update.status = 'downloading';
+              store.update.progress = 0;
+              ctx.update('update');
+            }
           }}
         >
           <Spinner class="n-spinner--sm" />
-          <span l:text="update.now" />
+          <span l:text="update.now" ref={updateNowLabel} />
+          <span l:text="update.cancel" ref={updateCancelLabel} hidden />
         </button>
       </section>
       <section
@@ -734,11 +749,13 @@ export const createHome = (ctx: Ctx): Page => {
     const handsFreeOnly =
       caps.has('noStereoMic') && !(caps.has('hdVoice') && named.host.hdVoice);
     const mic = handsFreeOnly ? 'unsupported' : store.mic;
-    setAttr(chip, 'data-state', mic);
-    setText(chipLabel, t(`mic.status.${mic}`));
+    // Muted in Windows: every app gets silence, whatever the stream is doing.
+    const muted = mic !== 'unsupported' && store.micMuted === true;
+    setAttr(chip, 'data-state', muted ? 'notActive' : mic);
+    setText(chipLabel, t(muted ? 'mic.status.muted' : `mic.status.${mic}`));
     setText(
       micDesc,
-      t(`mic.desc.${mic}`, {
+      t(muted ? 'mic.desc.muted' : `mic.desc.${mic}`, {
         name: named.name || 'AirPods',
         label: micLabel(named),
       }),
@@ -839,10 +856,13 @@ export const createHome = (ctx: Ctx): Page => {
         setHidden(updateNote, !show);
         if (show) {
           setText(updateNoteText, updateText());
-          // Blocks repeat presses while the updater is working.
+          // Blocks repeat presses while the updater is checking; a download can be cancelled.
           const busy = u.status === 'checking';
+          const downloading = u.status === 'downloading';
           setClass(updateNow, 'is-loading', busy);
-          setDisabled(updateNow, busy);
+          setBlocked(updateNow, busy);
+          setHidden(updateNowLabel, downloading);
+          setHidden(updateCancelLabel, !downloading);
         }
       },
       menu: () => {

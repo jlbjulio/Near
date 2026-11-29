@@ -333,6 +333,7 @@ pub struct PodSettings {
     pub press_speed: Option<PressSpeed>,
     pub hold_duration: Option<HoldDuration>,
     pub tone_volume: Option<u8>,
+    pub adaptive_strength: Option<u8>,
     pub hearing_aid_enrolled: Option<bool>,
     pub hearing_aid_enabled: bool,
     pub media_assist_calls: Option<bool>,
@@ -349,6 +350,7 @@ impl PodSettings {
         press_speed: None,
         hold_duration: None,
         tone_volume: None,
+        adaptive_strength: None,
         hearing_aid_enrolled: None,
         hearing_aid_enabled: false,
         media_assist_calls: None,
@@ -779,6 +781,7 @@ impl DeviceState {
             hold_duration: HoldDuration::from_repr(s.settings[aap::HOLD_DURATION_ID as usize])
                 .or(fallback.hold_duration),
             tone_volume: s.tone_volume().or(fallback.tone_volume),
+            adaptive_strength: s.adaptive_strength().or(fallback.adaptive_strength),
             hearing_aid_enrolled: hearing_aid_enrolled.or(fallback.hearing_aid_enrolled),
             // The enabled byte comes with 0x2C (enrolment).
             hearing_aid_enabled: if hearing_aid_enrolled.is_none() {
@@ -969,6 +972,13 @@ impl Inner {
 
     fn tone_volume(&self) -> Option<u8> {
         match self.settings[aap::TONE_VOLUME_ID as usize] {
+            NOT_REPORTED => None,
+            v => Some(v.min(100)),
+        }
+    }
+
+    fn adaptive_strength(&self) -> Option<u8> {
+        match self.settings[aap::ADAPTIVE_STRENGTH_ID as usize] {
             NOT_REPORTED => None,
             v => Some(v.min(100)),
         }

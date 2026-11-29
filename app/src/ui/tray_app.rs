@@ -47,13 +47,13 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use windows::{
     Win32::{
         Foundation::*,
         System::LibraryLoader::GetModuleHandleW,
-        UI::{Shell::*, WindowsAndMessaging::*},
+        UI::{Input::KeyboardAndMouse::GetDoubleClickTime, Shell::*, WindowsAndMessaging::*},
     },
     core::{PCWSTR, w},
 };
@@ -124,6 +124,10 @@ const LOW_BATTERY_PERCENT: u8 = 10;
 const SERVICE_DOWN_TOAST_MS: u32 = 10_000;
 const UPDATE_FIRST_CHECK: Duration = Duration::from_secs(60);
 const UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const UPDATE_JITTER_S: u32 = 2 * 60 * 60;
+// Windows offers to force-close an app that still runs its session-end handling after about 5 s.
+const END_SESSION_LIMIT: Duration = Duration::from_secs(3);
+const UPDATE_POLL: Duration = Duration::from_secs(60 * 60);
 const MIDDLE_DOT: char = '\u{B7}';
 const PART_LABELS: [&str; 4] = ["battery.left", "battery.right", "battery.case", "battery.max"];
 
@@ -326,9 +330,21 @@ impl UiTimer {
 }
 
 const WM_TRAY: u32 = WM_APP + 0x100;
+// NIN_SELECT | NINF_KEY.
+const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 
-/// WinForms' NotifyIcon: a Shell_NotifyIconW icon owned by a hidden window that gets its mouse messages and re-adds
-/// the icon when Explorer restarts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum TrayEvent {
+    /// A click.
+    Select,
+    /// Enter or Space on the focused icon.
+    KeySelect,
+    /// Right click, Shift+F10 or the menu key.
+    Menu,
+}
+
+/// A Shell_NotifyIconW icon (version 4 events) owned by a hidden window that gets its clicks and keys and re-adds the
+/// icon when Explorer restarts.
 pub(super) struct NotifyIcon {
     window: Rc<TrayWindow>,
 }
@@ -339,6 +355,8 @@ struct TrayWindow {
     visible: Cell<bool>,
     text: RefCell<String>,
     taskbar_created: u32,
+    // The second click of a double click is not a new toggle.
+    last_select: Cell<Option<Instant>>,
 }
 
 impl NotifyIcon {
@@ -348,13 +366,15 @@ impl NotifyIcon {
             data: RefCell::new(NOTIFYICONDATAW {
                 cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
                 uID: 1,
-                uFlags: NIF_MESSAGE,
+                // Version 4 shows the standard tooltip only with NIF_SHOWTIP.
+                uFlags: NIF_MESSAGE | NIF_SHOWTIP,
                 uCallbackMessage: WM_TRAY,
                 ..Default::default()
             }),
             visible: Cell::new(false),
             text: RefCell::new(String::new()),
             taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+            last_select: Cell::new(None),
         });
         let handler: Weak<dyn WindowProc> = Rc::downgrade(&window) as _;
         let hwnd = native_ui::create_window(
@@ -409,7 +429,7 @@ impl NotifyIcon {
         }
     }
 
-    fn show_balloon_tip(&self, timeout_ms: u32, title: &str, text: &str) {
+    pub(super) fn show_balloon_tip(&self, timeout_ms: u32, title: &str, text: &str) {
         if !self.window.visible.get() {
             return;
         }
@@ -439,9 +459,12 @@ impl NotifyIcon {
 impl TrayWindow {
     fn update(&self, message: NOTIFY_ICON_MESSAGE) {
         if self.visible.get() {
-            let data = *self.data.borrow();
+            let mut data = *self.data.borrow();
             unsafe {
-                let _ = Shell_NotifyIconW(message, &data);
+                if Shell_NotifyIconW(message, &data).as_bool() && message == NIM_ADD {
+                    data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+                    let _ = Shell_NotifyIconW(NIM_SETVERSION, &data);
+                }
             }
         }
     }
@@ -450,11 +473,20 @@ impl TrayWindow {
 impl WindowProc for TrayWindow {
     fn wnd_proc(&self, _hwnd: HWND, msg: u32, _wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         if msg == WM_TRAY {
-            // NotifyIcon.MouseClick: a button released over the icon.
-            match lparam.0 as u32 {
-                WM_LBUTTONUP => with_app(|app| app.on_tray_click(false)),
-                WM_RBUTTONUP => with_app(|app| app.on_tray_click(true)),
-                _ => {}
+            // Version 4: the event is in the low word.
+            let event = match lparam.0 as u32 & 0xFFFF {
+                NIN_SELECT => {
+                    let double = unsafe { GetDoubleClickTime() };
+                    let now = Instant::now();
+                    let repeat = self.last_select.replace(Some(now)).is_some_and(|at| now - at < Duration::from_millis(double.into()));
+                    (!repeat).then_some(TrayEvent::Select)
+                }
+                NIN_KEYSELECT => Some(TrayEvent::KeySelect),
+                WM_CONTEXTMENU => Some(TrayEvent::Menu),
+                _ => None,
+            };
+            if let Some(event) = event {
+                with_app(|app| app.on_tray_click(event));
             }
             return Some(LRESULT(0));
         }
@@ -542,11 +574,17 @@ pub struct TrayApp {
     pub(super) noise_previous: Cell<Option<crate::app_core::device_state::ListeningMode>>,
     pub(super) mic_last: Cell<Option<crate::app_core::settings_store::MicMode>>,
     pub(super) mic_previous: Cell<Option<crate::app_core::settings_store::MicMode>>,
+    pub(super) mic_mute: Arc<crate::ui::mic_mute::MicMute>,
+    // A mic test is recording or playing back.
+    pub(super) mic_testing: Cell<bool>,
 
     // ---- TrayApp.Windows ----
     pub(super) app_icon: HICON,
     pub(super) hide_timer: UiTimer,
     pub(super) popup_timer: UiTimer,
+    // A hidden popup shows a new offer only once it has lasted POPUP_HOLD_MS (`popup_held`).
+    pub(super) popup_hold_timer: UiTimer,
+    pub(super) popup_held: Cell<bool>,
     pub(super) environment: RefCell<Option<Environment>>,
     pub(super) main: RefCell<Option<Rc<MainWindow>>>,
     pub(super) main_shown: Cell<bool>,
@@ -590,6 +628,7 @@ impl TrayApp {
                 Box::new(|| with_app(|app| app.on_colors_changed())),
                 Box::new(|| with_app(|app| app.on_display_changed())),
                 Box::new(|id| with_app(|app| app.on_hot_key(id))),
+                Box::new(|| with_app(|app| app.end_session())),
             )
             .expect("host window"),
         );
@@ -662,12 +701,19 @@ impl TrayApp {
             noise_previous: Cell::new(None),
             mic_last: Cell::new(None),
             mic_previous: Cell::new(None),
+            mic_mute: {
+                let shared = shared.clone();
+                crate::ui::mic_mute::MicMute::new(Box::new(move |_| shared.mark_dirty(Dirty::MIC)))
+            },
+            mic_testing: Cell::new(false),
             app_icon: unsafe {
                 // Icon.ExtractAssociatedIcon(ProcessPath): the exe's icon resource 1 (build.rs).
                 LoadIconW(GetModuleHandleW(None).ok().map(Into::into), PCWSTR(1 as _)).unwrap_or_default()
             },
             hide_timer: UiTimer::default(),
             popup_timer: UiTimer::default(),
+            popup_hold_timer: UiTimer::default(),
+            popup_held: Cell::new(false),
             environment: RefCell::new(None),
             main: RefCell::new(None),
             main_shown: Cell::new(false),
@@ -720,6 +766,7 @@ impl TrayApp {
         let s = shared.clone();
         nearby.add_nearby_changed(Box::new(move || s.mark_dirty(Dirty::DEVICES)));
         crate::add_activation_requested(Box::new(|| post_app(|app| app.show_main())));
+        crate::add_quit_requested(Box::new(|| post_app(|app| app.exit())));
         app.service.set_changed(move |state| post_app(move |app| app.on_service_state(state)));
         other.add_changed(move || post_app(|app| app.on_other_headphones()));
         // A first check shortly after start, then daily, so the update note shows without a visit to Settings.
@@ -727,7 +774,13 @@ impl TrayApp {
             std::thread::sleep(UPDATE_FIRST_CHECK);
             loop {
                 post_app(|app| app.check_update(false));
-                std::thread::sleep(UPDATE_INTERVAL);
+                // By the wall clock, since a sleep's timeout leaves out the time the PC slept. The jitter spreads the
+                // checks of PCs that started together.
+                let jitter = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos()) % UPDATE_JITTER_S;
+                let due = SystemTime::now() + UPDATE_INTERVAL + Duration::from_secs(jitter.into());
+                while SystemTime::now() < due {
+                    std::thread::sleep(UPDATE_POLL);
+                }
             }
         });
 
@@ -768,7 +821,8 @@ impl TrayApp {
             self.mark_dirty(Dirty::OFFERS);
         }
         // The service clears the flag when it starts, before its pipe opens.
-        let restart_pending = ServiceStatus::waits_for_restart();
+        // Or usbip-win2's driver loads only after a restart (service detail usbip-restart).
+        let restart_pending = ServiceStatus::waits_for_restart() || self.service.needs_restart();
         if restart_pending != self.restart_pending.get() {
             self.restart_pending.set(restart_pending);
             self.send_restart();
@@ -780,10 +834,6 @@ impl TrayApp {
                 self.queue_toast("serviceDown", 0, Some("B1"))
             }
             ServiceState::NotRunning => self.service_down_timer.start(SERVICE_DOWN_TOAST_MS, |app| app.on_service_down_timer()),
-            ServiceState::Updating => {
-                log::info("ui", "an update is being installed: closing (the service reopens Near)");
-                self.exit();
-            }
             _ => {}
         }
     }
@@ -791,7 +841,8 @@ impl TrayApp {
     /// Asks GitHub for the latest release off the UI thread; the result shows on the pages.
     /// `manual`: the user asked, so a failure is told; automatic checks fail silently.
     pub(super) fn check_update(self: &Rc<Self>, manual: bool) {
-        if self.exiting.get() || self.update.borrow().status == UpdateStatus::Checking {
+        // Also not while an update downloads: the check would reset its status.
+        if self.exiting.get() || self.update.borrow().status != UpdateStatus::Idle {
             return;
         }
         self.update.borrow_mut().status = UpdateStatus::Checking;
@@ -805,7 +856,9 @@ impl TrayApp {
                     log::info("update", format!("latest: {}", release.as_ref().map_or("this version", |r| r.version.as_str())));
                     update.checked = true;
                     update.error.clear();
-                    (update.available, update.notes_url) = release.map(|r| (r.version, r.url)).unwrap_or_default();
+                    (update.available, update.notes_url) =
+                        release.as_ref().map(|r| (r.version.clone(), r.url.clone())).unwrap_or_default();
+                    update.release = release;
                 }
                 Err(e) => {
                     log::warn("update", format!("check failed: {e}"));
@@ -939,7 +992,10 @@ impl TrayApp {
             self.send_state_deltas(dirty, &session.state(), false);
         }
         if dirty.any(Dirty::MIC) {
-            let json = self.message("mic", |w| w.write_string("status", MessageWriter::camel(self.mic_status.get())));
+            let json = self.message("mic", |w| {
+                w.write_string("status", MessageWriter::camel(self.mic_status.get()));
+                MessageWriter::write_mic_extras(w, self.mic_mute.muted());
+            });
             self.send_main(Sent::Mic, json, false);
         }
         if dirty.any(Dirty::MIXER) {
@@ -1041,7 +1097,7 @@ impl TrayApp {
     pub(super) fn send_toast(&self, id: &str, device: u64, code: Option<&str>) {
         let code_tag = code.map(|c| format!(" code={c}")).unwrap_or_default();
         if !self.main_live() {
-            log::info("ui", format!("toast {id} device={}{code_tag} dropped (main window not showing)", mac::format(device)));
+            self.notify_hidden(id, device, code);
             return;
         }
         log::info("ui", format!("toast {id} device={}{code_tag} shown", mac::format(device)));
@@ -1113,14 +1169,16 @@ impl TrayApp {
 
     // ---- Tray icon, tooltip, low-battery notification ----
 
-    fn on_tray_click(self: &Rc<Self>, right: bool) {
-        if right {
+    fn on_tray_click(self: &Rc<Self>, event: TrayEvent) {
+        if event == TrayEvent::Menu {
             self.show_tray_menu();
             return;
         }
-        let visible =
-            self.main_shown.get() && self.main.borrow().as_ref().is_some_and(|m| m.window_state() != FormWindowState::Minimized);
-        if visible {
+        // A window covered by another one comes forward; the keyboard only opens.
+        let in_front = event == TrayEvent::Select
+            && self.main_shown.get()
+            && self.main.borrow().as_ref().is_some_and(|m| m.window_state() != FormWindowState::Minimized && m.was_foreground());
+        if in_front {
             log::info("ui", "tray click: hide window");
             self.hide_main();
         } else {
@@ -1226,7 +1284,13 @@ impl TrayApp {
         self.append_part(&mut parts, "battery.right", battery.right_battery());
         self.append_part(&mut parts, "battery.case", battery.case_battery());
         self.append_part(&mut parts, "battery.max", battery.headphone_battery());
-        let tip = if parts.is_empty() { name } else { format!("{name}\n{parts}") };
+        let mut tip = if parts.is_empty() { name } else { format!("{name}\n{parts}") };
+        if state.capabilities().intersects(DeviceCapabilities::LISTENING_MODE)
+            && let Some(mode) = state.listening_mode()
+        {
+            tip.push('\n');
+            tip.push_str(&self.noise_name(mode));
+        }
         // NotifyIcon.Text holds at most 127 UTF-16 units.
         let units: Vec<u16> = tip.encode_utf16().collect();
         if units.len() <= 127 { tip } else { String::from_utf16_lossy(&units[..127]) }
@@ -1304,7 +1368,7 @@ impl TrayApp {
                 .replace("{name}", &other.name)
                 .replace("{part}", &self.text(Self::other_labels(&other)[i]))
                 .replace("{pct}", &pct.to_string());
-            self.tray.show_balloon_tip(10_000, "", &text);
+            self.show_notification("lowBatteryOther", &text, &[]);
         }
     }
 
@@ -1388,16 +1452,39 @@ impl TrayApp {
             .replace("{name}", &state.name().unwrap_or_else(|| self.device_name(session_address)))
             .replace("{part}", &part)
             .replace("{pct}", &lowest_pct.to_string());
-        self.tray.show_balloon_tip(10_000, "", &text);
+        self.show_notification("lowBattery", &text, &[]);
     }
 
-    // WebView2 could not start, so no page can show a toast: the tray tells the user (U1).
+    // WebView2 could not start, so no page can show a toast: Windows tells the user (U1).
     pub(super) fn show_web_view_failed(&self) {
         let text = self.text("toast.webviewFailed").replace("{code}", "U1");
-        self.tray.show_balloon_tip(10_000, "", &text);
+        self.show_notification("webviewFailed", &text, &[]);
     }
 
     // ---- Exit (tray menu) ----
+
+    /// WM_ENDSESSION: Windows ends the process soon after this returns, so only what the user would notice afterwards,
+    /// within END_SESSION_LIMIT: the ducked volume back, the mic stream stopped, the AirPods let go, the log written.
+    pub(super) fn end_session(self: &Rc<Self>) {
+        if self.exiting.replace(true) {
+            return;
+        }
+        log::info("ui", "Windows is ending the session");
+        let (ducker, mic, connections) = (self.ducker.clone(), self.mic.clone(), self.connections.clone());
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            ducker.dispose();
+            mic.stop_stream_async();
+            connections.dispose_async();
+            let _ = done.send(());
+        });
+        if finished.recv_timeout(END_SESSION_LIMIT).is_err() {
+            log::warn("ui", "session end: cleanup cut short");
+        }
+        self.tray.dispose();
+        log::flush();
+        ui_thread::quit();
+    }
 
     pub(super) fn exit(self: &Rc<Self>) {
         if self.exiting.get() {

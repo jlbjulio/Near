@@ -14,7 +14,9 @@ import type {
   MicConfig,
   MicMode,
   MicSlot,
+  MicExtras,
   MicStatus,
+  MicTestPhase,
   Mixer,
   State,
   ToastId,
@@ -73,6 +75,11 @@ export const store = {
   state: null as State | null,
   stateCaps: new Set<Capability>(),
   mic: 'notActive' as MicStatus,
+  micMuted: null as boolean | null,
+  frameMs: {} as Record<string, number>,
+  frameBudgetMs: 0,
+  // null: no test running or shown.
+  micTest: null as MicTestPhase | null,
   startup: false,
   speakerSwitch: true,
   lowBatteryAlert: true,
@@ -86,6 +93,8 @@ export const store = {
     version: '',
     available: null,
     status: 'idle',
+    progress: 0,
+    oneClick: false,
     checked: false,
     dismissed: null,
   } as UpdateInfo,
@@ -121,18 +130,27 @@ export const store = {
   lowSaid: new Set<string>(),
   handsFreeApplying: new Set<DeviceId>(),
   announce: '',
-  toast: null as ToastId | null,
-  toastDevice: null as DeviceId | null,
-  toastCode: null as string | null,
+  // Toasts received since the last render, oldest first.
+  toasts: [] as {
+    id: ToastId;
+    device: DeviceId | null;
+    code: string | null;
+  }[],
   relabel: false,
 };
 
-// "Checking", else the newer version if there is one, else "up to date" once a check has finished.
+// "Checking" or the download's progress, else the newer version if there is one, else "up to date" once a check has
+// finished.
 export const updateText = (): string => {
   const u = store.update;
 
   if (u.status === 'checking') {
     return t('update.checking');
+  }
+  if (u.status === 'downloading') {
+    return u.progress >= 100
+      ? t('update.verifying')
+      : t('update.downloading', { percent: String(u.progress) });
   }
   if (u.available) {
     return t('update.available', { version: u.available });
@@ -264,6 +282,12 @@ const applyState = (state: State | null): void => {
   mark('hero', 'nc', 'mic', 'features', 'controls', 'windows');
 };
 
+const applyMicExtras = (extras: MicExtras): void => {
+  store.micMuted = extras.micMuted;
+  store.frameMs = extras.frameMs;
+  store.frameBudgetMs = extras.frameBudgetMs;
+};
+
 export const apply = (msg: HostToMain): void => {
   const st = store.state;
   switch (msg.type) {
@@ -290,6 +314,7 @@ export const apply = (msg: HostToMain): void => {
       store.micLoading.mode = null;
       store.micLoading.enhancement = null;
       store.mic = msg.mic;
+      applyMicExtras(msg);
       store.attached = msg.attached;
       store.selected = msg.selected ?? msg.attached;
       applyDevices(msg.devices, msg.attached);
@@ -364,6 +389,11 @@ export const apply = (msg: HostToMain): void => {
     }
     case 'mic':
       store.mic = msg.status;
+      applyMicExtras(msg);
+      mark('mic');
+      break;
+    case 'micTest':
+      store.micTest = msg.phase;
       mark('mic');
       break;
     case 'micConfig':
@@ -399,9 +429,11 @@ export const apply = (msg: HostToMain): void => {
       mark('windows', 'firstRun');
       break;
     case 'toast':
-      store.toast = msg.toast;
-      store.toastDevice = msg.device;
-      store.toastCode = msg.code ?? null;
+      store.toasts.push({
+        id: msg.toast,
+        device: msg.device,
+        code: msg.code ?? null,
+      });
       if (
         msg.toast === 'disconnectFailed' &&
         msg.device !== null &&

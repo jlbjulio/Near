@@ -94,6 +94,12 @@ pub fn tone_volume(volume: u8) -> Vec<u8> {
     setting_extra(TONE_VOLUME_ID, volume, 0x50)
 }
 
+/// 0x2E: byte 7 = Adaptive Audio strength 0..100 (more noise let through as it rises). Unconfirmed on a device: the
+/// echo decides whether the write took.
+pub fn adaptive_strength(strength: u8) -> Vec<u8> {
+    setting(ADAPTIVE_STRENGTH_ID, strength)
+}
+
 /// 0x2C: byte 7 = enrolled (always 01 when sent), byte 8 = enabled.
 pub fn hearing_aid(on: bool) -> Vec<u8> {
     setting_extra(HEARING_AID_ID, 0x01, bool(on))
@@ -305,7 +311,8 @@ pub fn apply_setting(p: &[u8], state: &DeviceState) -> DeviceChange {
             }
         }
         MIC_SIDE_ID | EAR_DETECTION_ID | PRESS_SPEED_ID | HOLD_DURATION_ID | ONE_BUD_ANC_ID | TONE_VOLUME_ID
-        | PERSONALIZED_VOLUME_ID | CONVERSATION_AWARENESS_ID | HEARING_ASSIST_ID | ALLOW_OFF_ID | STEM_MODES_ID => {
+        | PERSONALIZED_VOLUME_ID | CONVERSATION_AWARENESS_ID | HEARING_ASSIST_ID | ALLOW_OFF_ID | STEM_MODES_ID
+        | ADAPTIVE_STRENGTH_ID => {
             if state.set_setting(id, value) { DeviceChange::SETTINGS } else { DeviceChange::NONE }
         }
         _ => DeviceChange::NONE,
@@ -573,6 +580,17 @@ mod tests {
         assert_eq!(change, DeviceChange::LISTENING_MODE | DeviceChange::CAPABILITIES);
         assert_eq!(s.listening_mode(), Some(ListeningMode::Transparency));
         assert!(s.capabilities().contains(DeviceCapabilities::LISTENING_MODE));
+    }
+
+    // The written strength is also how a reported one is read: the setting and the Adaptive capability.
+    #[test]
+    fn adaptive_strength_round_trip() {
+        let packet = adaptive_strength(40);
+        assert_eq!(packet, [0x04, 0x00, 0x04, 0x00, 0x09, 0x00, 0x2E, 40, 0x00, 0x00, 0x00]);
+        let s = state();
+        assert!(apply(&packet, &s).contains(DeviceChange::SETTINGS));
+        assert!(s.capabilities().contains(DeviceCapabilities::ADAPTIVE));
+        assert_eq!(s.get_pod_settings(&PodSettings::NONE).adaptive_strength, Some(40));
     }
 
     // AirPods 4 (ANC), live: right 100 %, left 91 %, both discharging; case disconnected; right listed first.

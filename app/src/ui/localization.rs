@@ -9,13 +9,19 @@ mod embedded {
     include!(concat!(env!("OUT_DIR"), "/locale_assets.rs"));
 }
 
-/// One locales\<iso>.json file.
+/// The names of one locales\<iso>.json file; its labels are parsed only when that locale is resolved, so a start
+/// does not build 54 label maps to use one.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LocaleFile {
     pub original_name: String,
     pub eng_name: String,
-    pub labels: HashMap<String, String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct LocaleLabels {
+    labels: HashMap<String, String>,
 }
 
 /// The locale in use: code, labels (en-US underneath for missing keys) and direction.
@@ -38,13 +44,13 @@ const FALLBACK: &str = "en-US";
 /// language for "system") -> a file with the same language subtag -> en-US -> another en-* -> any file.
 pub struct Localization {
     // Keyed by the upper-cased code, so order and lookup ignore case.
-    files: BTreeMap<String, (String, LocaleFile)>,
+    files: BTreeMap<String, (String, LocaleFile, &'static [u8])>,
 }
 
 impl Localization {
     /// All installed locales by code (sorted).
     pub fn files(&self) -> impl Iterator<Item = (&str, &LocaleFile)> {
-        self.files.values().map(|(code, file)| (code.as_str(), file))
+        self.files.values().map(|(code, file, _)| (code.as_str(), file))
     }
 
     /// `Files.ContainsKey(code)`: case-insensitive.
@@ -59,7 +65,7 @@ impl Localization {
             let Some(code) = name.strip_suffix(".json") else { continue };
             match serde_json::from_slice::<Option<LocaleFile>>(bytes) {
                 Ok(Some(file)) => {
-                    files.insert(code.to_ascii_uppercase(), (code.to_owned(), file));
+                    files.insert(code.to_ascii_uppercase(), (code.to_owned(), file, *bytes));
                 }
                 Ok(None) => {}
                 // Skip a broken file; the others still work.
@@ -73,18 +79,26 @@ impl Localization {
     pub fn resolve(&self, choice: &str) -> ResolvedLocale {
         let wanted = if choice == "system" { native_ui::user_ui_language() } else { choice.to_owned() };
         let code = self.pick(&wanted);
-        let file = &self.files[&code.to_ascii_uppercase()].1;
-        let mut labels = file.labels.clone();
-        if !code.eq_ignore_ascii_case(FALLBACK) {
-            if let Some((_, english)) = self.files.get(&FALLBACK.to_ascii_uppercase()) {
-                for (key, text) in &english.labels {
-                    labels.entry(key.clone()).or_insert_with(|| text.clone());
-                }
+        let mut labels = self.labels(&code);
+        if !code.eq_ignore_ascii_case(FALLBACK) && self.has_file(FALLBACK) {
+            for (key, text) in self.labels(FALLBACK) {
+                labels.entry(key).or_insert(text);
             }
         }
         let language = subtag(&code);
         let rtl = ["ar", "he", "fa", "ur"].iter().any(|l| language.eq_ignore_ascii_case(l));
         ResolvedLocale { code, labels, rtl }
+    }
+
+    fn labels(&self, code: &str) -> HashMap<String, String> {
+        let Some((_, _, bytes)) = self.files.get(&code.to_ascii_uppercase()) else { return HashMap::new() };
+        match serde_json::from_slice::<LocaleLabels>(bytes) {
+            Ok(file) => file.labels,
+            Err(e) => {
+                log::warn("ui", &format!("locale labels skipped: {code}: {e}"));
+                HashMap::new()
+            }
+        }
     }
 
     // Returns `wanted` as written when a file matches it (case-insensitively).
@@ -103,7 +117,7 @@ impl Localization {
         if let Some(english) = self.first_with_language("en") {
             return english;
         }
-        self.files.values().next().map(|(code, _)| code.clone()).unwrap_or_default()
+        self.files.values().next().map(|(code, _, _)| code.clone()).unwrap_or_default()
     }
 
     fn first_with_language(&self, language: &str) -> Option<String> {
@@ -113,4 +127,23 @@ impl Localization {
 
 fn subtag(code: &str) -> &str {
     code.split_once('-').map_or(code, |(language, _)| language)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_labels_lazily_with_english_underneath() {
+        let locales = Localization::load().expect("embedded locales");
+        assert!(locales.files().count() > 1);
+        let spanish = locales.resolve("es-ES");
+        assert_eq!(spanish.code, "es-ES");
+        assert_eq!(spanish.text("common.back"), "Atrás");
+        let english = locales.resolve("en-US");
+        // Every English key is present in any resolved locale.
+        assert!(english.labels.keys().all(|key| spanish.labels.contains_key(key)));
+        assert_eq!(locales.resolve("xx-YY").code, "en-US");
+        assert!(locales.resolve("ar").rtl);
+    }
 }

@@ -515,6 +515,14 @@ impl AapSession {
         self.send_setting(&aap::tone_volume(volume), Ct::token(ct))
     }
 
+    /// Adaptive Audio strength, 0..100.
+    pub fn set_adaptive_strength(&self, strength: u8, ct: Option<&AtomicBool>) -> Result<bool, SessionError> {
+        if strength > 100 {
+            return Err(SessionError::ArgumentOutOfRange("strength must be at most 100."));
+        }
+        self.send_setting(&aap::adaptive_strength(strength), Ct::token(ct))
+    }
+
     pub fn set_hearing_aid(&self, on: bool, ct: Option<&AtomicBool>) -> Result<bool, SessionError> {
         self.set_hearing_modes(Some(on), None, None, Ct::token(ct))
     }

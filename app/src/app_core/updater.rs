@@ -59,6 +59,8 @@ pub enum UpdateStatus {
     #[default]
     Idle,
     Checking,
+    /// Downloading and verifying the setup; `UpdateInfo::progress` says how far.
+    Downloading,
 }
 
 /// Empty strings when not set.
@@ -72,6 +74,10 @@ pub struct UpdateInfo {
     /// Its release page.
     pub notes_url: String,
     pub error: String,
+    /// The newer release, for "Update now".
+    pub release: Option<Release>,
+    /// Download percent while Downloading.
+    pub progress: u8,
 }
 
 /// A release newer than this build.
@@ -374,13 +380,15 @@ fn download(
     }
 }
 
-/// Runs the verified setup elevated (`/SILENT /NORESTART`); Ok once its process started.
+/// Runs the verified setup (`/SILENT /NORESTART`); Ok once its process started.
 pub fn launch_setup(setup: VerifiedSetup) -> Result<(), UpdateError> {
     let file = HSTRING::from(setup.path.as_path());
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-        lpVerb: w!("runas"),
+        // "open", not "runas": the setup elevates itself, so its runasoriginaluser relaunch of Near stays unelevated.
+        // A declined UAC prompt then ends the setup on its own instead of returning ERROR_CANCELLED here.
+        lpVerb: w!("open"),
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: w!("/SILENT /NORESTART"),
         nShow: SW_SHOWNORMAL.0,

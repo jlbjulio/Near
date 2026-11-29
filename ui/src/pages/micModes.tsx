@@ -1,7 +1,7 @@
 import { Choice, createChoiceList } from '../components/choiceList';
 import { Note } from '../components/common';
 import { WeightMeter } from '../components/weightMeter';
-import { setText } from '../dom';
+import { isBlocked, setBlocked, setClass, setText } from '../dom';
 import { post } from '../host';
 import { bindText, labelsVersion, t } from '../i18n';
 import type { MicMode, MicOption } from '../protocol';
@@ -47,11 +47,41 @@ export const createMicModes = (ctx: Ctx): Page => {
   const hints: Hint[] = [];
   const load = createLoading();
   let hintsVersion = -1;
+  let hintsTimes = '';
 
   let modeList!: HTMLDivElement;
+  let testDesc!: HTMLSpanElement;
+  let testBtn!: HTMLButtonElement;
   const el = (
     <div class="n-page">
       {Note({ label: 'mic.note' })}
+      <section class="n-group">
+        <h2 class="n-group__title" l:text="mic.testTitle" />
+        <div class="n-list">
+          <div class="n-row">
+            <div class="n-row__text">
+              <span class="n-row__title" l:text="mic.test" />
+              <span class="n-row__desc" role="status" ref={testDesc} />
+            </div>
+            <span class="n-row__end">
+              <button
+                type="button"
+                class="n-btn n-btn--secondary"
+                l:text="mic.testStart"
+                ref={testBtn}
+                onclick={() => {
+                  if (isBlocked(testBtn)) {
+                    return;
+                  }
+                  store.micTest = 'recording';
+                  post({ type: 'micTest' });
+                  ctx.update('mic');
+                }}
+              />
+            </span>
+          </div>
+        </div>
+      </section>
       <section class="n-group">
         <h2
           class="n-group__title"
@@ -138,20 +168,45 @@ export const createMicModes = (ctx: Ctx): Page => {
       } else {
         compute = `${format.format(mmacs)} MMAC/s`;
       }
-      setText(
-        hint,
+      const usage =
         threads > 1
           ? t('mic.usageThreads', { threads, compute, delay })
-          : t('mic.usage', { compute, delay }),
-      );
+          : t('mic.usage', { compute, delay });
+      // Measured on this PC once the model ran; over the budget it can't keep up and Near steps down.
+      const took = store.frameMs[option.id];
+      let measured = '';
+      if (took !== undefined) {
+        const ms = format.format(took);
+        measured = ` · ${t(took > store.frameBudgetMs ? 'mic.measuredSlow' : 'mic.measured', { ms })}`;
+      }
+      setText(hint, usage + measured);
     }
   };
 
+  const TEST_TEXT = {
+    recording: 'mic.testRecording',
+    playing: 'mic.testPlaying',
+    done: 'mic.testDesc',
+    noMic: 'mic.testNoMic',
+    failed: 'mic.testFailed',
+  } as const;
+
+  const renderTest = (): void => {
+    const phase = store.micTest;
+    const busy = phase === 'recording' || phase === 'playing';
+    setText(testDesc, t(phase ? TEST_TEXT[phase] : 'mic.testDesc'));
+    setBlocked(testBtn, busy);
+    setClass(testBtn, 'is-loading', busy);
+  };
+
   const render = (): void => {
-    if (hintsVersion !== labelsVersion) {
+    const times = JSON.stringify(store.frameMs);
+    if (hintsVersion !== labelsVersion || hintsTimes !== times) {
       hintsVersion = labelsVersion;
+      hintsTimes = times;
       renderHints();
     }
+    renderTest();
     const models = store.micConfig.models;
     for (const mode of MODES) {
       modes.set(mode, store.micEnabled.has(mode));

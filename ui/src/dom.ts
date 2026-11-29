@@ -50,6 +50,15 @@ export const setDisabled = (
   }
 };
 
+/* For a button that can hold focus while it turns unavailable: `disabled` would drop the focus to the body and lose
+   the screen reader's place, aria-disabled keeps it. Its click handler checks `isBlocked`. */
+export const setBlocked = (button: HTMLElement, blocked: boolean): void => {
+  setAttr(button, 'aria-disabled', blocked ? 'true' : null);
+};
+
+export const isBlocked = (button: HTMLElement): boolean =>
+  button.getAttribute('aria-disabled') === 'true';
+
 export const createAnnouncer = (el: Element): ((text: string) => void) => {
   let frame = 0;
 

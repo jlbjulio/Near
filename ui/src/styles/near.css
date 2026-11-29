@@ -123,6 +123,7 @@ body {
   user-select: none;
 }
 .n-titlebar__app {
+  font: inherit;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -140,6 +141,10 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* Focused only to move the screen reader; it is not a control. */
+.n-titlebar__title:focus-visible {
+  outline: none;
 }
 .n-titlebar__caps {
   display: flex;
@@ -258,7 +263,7 @@ body {
 .n-btn:not(.is-loading) > .n-spinner {
   display: none;
 }
-.n-btn:disabled:not(.is-loading) {
+.n-btn:is(:disabled, [aria-disabled='true']):not(.is-loading) {
   cursor: not-allowed;
   background: transparent;
   border-color: var(--separator);
@@ -995,6 +1000,12 @@ svg.n-menu__glyph {
 }
 .n-slider__icon {
   color: var(--text-secondary);
+}
+.n-slider__end {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
 }
 .n-slider__input:is(:disabled, [aria-disabled='true']) {
   cursor: not-allowed;
@@ -1773,6 +1784,10 @@ svg.n-menu__glyph {
   opacity: 1;
   transition-duration: var(--dur-fast);
 }
+/* Windows' "Always show scrollbars" is on. */
+.n-scrollbars .n-scroll {
+  opacity: 1;
+}
 .n-scroll:hover::before,
 .n-scroll--drag::before {
   inset: 0 2px;
@@ -2194,5 +2209,10 @@ svg.n-menu__glyph {
   }
   :focus-visible {
     outline-color: Highlight !important;
+  }
+  /* The thumb's box-shadow ring is dropped in contrast themes. */
+  .n-slider__input:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }

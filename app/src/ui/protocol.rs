@@ -20,7 +20,7 @@ use crate::nearby::proximity::PodBatteries;
 use crate::ui::hotkeys::{HotkeyStatus, Hotkeys};
 use crate::ui::localization::ResolvedLocale;
 use crate::ui::native_ui;
-use crate::ui::windows_theme::AccentRamp;
+use crate::ui::windows_theme::{self, AccentRamp};
 use serde::Deserialize;
 use std::fmt::Write;
 
@@ -180,7 +180,7 @@ protocol_enum! {
     MicStatus { NotActive: "notActive", Starting: "starting", Live: "live", Problem: "problem", Unsupported: "unsupported" }
     MicSlot { Mode: "mode", Enhancement: "enhancement" }
     StageLoad { Loading: "loading", Ready: "ready", Failed: "failed" }
-    UpdateStatus { Idle: "idle", Checking: "checking" }
+    UpdateStatus { Idle: "idle", Checking: "checking", Downloading: "downloading" }
 }
 
 // DeviceCapabilities members in value order (Enum.GetValues), None left out.
@@ -325,6 +325,7 @@ impl MessageWriter {
         Self::write_enum(w, "pressSpeed", pod.press_speed);
         Self::write_enum(w, "holdDuration", pod.hold_duration);
         Self::write_byte(w, "toneVolume", pod.tone_volume);
+        Self::write_byte(w, "adaptiveStrength", pod.adaptive_strength);
         Self::write_bool(w, "hearingAidEnrolled", pod.hearing_aid_enrolled);
         w.write_boolean("hearingAidEnabled", pod.hearing_aid_enabled);
         Self::write_bool(w, "mediaAssistCalls", pod.media_assist_calls);
@@ -390,6 +391,26 @@ impl MessageWriter {
         Self::write_mic_options(w, "wideSpectrum", mic_catalog::WIDE_SPECTRUM);
         Self::write_mic_options(w, "enhancement", mic_catalog::ENHANCEMENTS);
         w.write_end_object();
+    }
+
+    /// "micMuted" (null without Near's mic endpoint), "frameMs" (by id, each model's median frame time measured on
+    /// this PC once it ran, to 0.1 ms) and "frameBudgetMs" (at or under it a model keeps up).
+    pub fn write_mic_extras(w: &mut JsonWriter, muted: Option<bool>) {
+        Self::write_bool(w, "micMuted", muted);
+        w.write_start_object("frameMs");
+        let mut seen: Vec<&str> = Vec::new();
+        let lists = [mic_catalog::STANDARD, mic_catalog::VOICE_ISOLATION, mic_catalog::WIDE_SPECTRUM, mic_catalog::ENHANCEMENTS];
+        for option in lists.into_iter().flatten() {
+            if seen.contains(&option.id) {
+                continue;
+            }
+            seen.push(option.id);
+            if let Some(took) = mic_catalog::frame_time(option.id) {
+                w.write_number(option.id, (took.as_secs_f64() * 10_000.).round() / 10.);
+            }
+        }
+        w.write_end_object();
+        w.write_number("frameBudgetMs", mic_catalog::REAL_TIME_FRAME.as_secs_f64() * 1000.);
     }
 
     fn write_mic_options(w: &mut JsonWriter, name: &str, options: &[MicOption]) {
@@ -581,7 +602,9 @@ impl MessageWriter {
         w.write_end_object();
     }
 
+    /// Also carries "Always show scrollbars", so a colour change or an init re-reads it.
     pub fn write_accent(w: &mut JsonWriter, ramp: Option<&AccentRamp>) {
+        w.write_boolean("scrollbars", windows_theme::always_show_scrollbars());
         let Some(ramp) = ramp else {
             w.write_null("accent");
             return;

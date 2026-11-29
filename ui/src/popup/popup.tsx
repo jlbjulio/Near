@@ -160,6 +160,7 @@ const render = (): void => {
     const text = announceText;
     announceText = '';
     announcer(text);
+    post({ type: 'announce', value: text });
   }
   if (view === 'multi') {
     list.render(offers);

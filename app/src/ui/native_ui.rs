@@ -155,6 +155,10 @@ pub fn set_foreground_window(hwnd: HWND) -> bool {
     unsafe { SetForegroundWindow(hwnd).as_bool() }
 }
 
+pub fn is_foreground_window(hwnd: HWND) -> bool {
+    unsafe { GetForegroundWindow() == hwnd }
+}
+
 /// Lets any process (the running instance) take the foreground; called by a second instance before it signals.
 pub fn allow_set_foreground_window(process_id: u32) -> bool {
     unsafe { AllowSetForegroundWindow(process_id).is_ok() }

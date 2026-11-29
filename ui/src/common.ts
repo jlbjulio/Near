@@ -6,6 +6,10 @@ const setVisible = (visible: boolean): void => {
   document.body.classList.toggle('is-hidden', !visible);
 };
 
+const setScrollbars = (always: boolean): void => {
+  document.documentElement.classList.toggle('n-scrollbars', always);
+};
+
 /** `relabel` receives a "labels" message to re-render once the language's hyphenation patterns have loaded. */
 export const applyCommon = <T extends HostToMain | HostToPopup | HostToOsd>(
   msg: T,
@@ -29,6 +33,7 @@ export const applyCommon = <T extends HostToMain | HostToPopup | HostToOsd>(
         useAccent: msg.useAccent,
         accent: msg.accent,
       });
+      setScrollbars(msg.scrollbars);
       setVisible(msg.visible);
       break;
     case 'labels':
@@ -39,6 +44,7 @@ export const applyCommon = <T extends HostToMain | HostToPopup | HostToOsd>(
       break;
     case 'accent':
       setThemePrefs({ accent: msg.accent });
+      setScrollbars(msg.scrollbars);
       break;
     case 'visibility':
       setVisible(msg.visible);

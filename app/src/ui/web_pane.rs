@@ -147,6 +147,8 @@ impl WebPane {
             settings4.SetIsPasswordAutosaveEnabled(false)?;
             settings.SetAreHostObjectsAllowed(false)?;
             settings.cast::<ICoreWebView2Settings9>()?.SetIsNonClientRegionSupportEnabled(false)?;
+            // SmartScreen would send the page's URLs to Microsoft; the only network call Near makes is the update check.
+            settings.cast::<ICoreWebView2Settings8>()?.SetIsReputationCheckingRequired(false)?;
             let mut token = 0i64;
             core.AddWebResourceRequestedFilter(
                 &HSTRING::from(format!("https://{HOST_NAME}/*")),
