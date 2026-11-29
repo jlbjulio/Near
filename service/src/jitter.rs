@@ -409,10 +409,10 @@ impl State {
         self.period[..best].copy_from_slice(&past[PAST - best..]);
         let overlap = (best / 4).min(FADE as usize);
         let before = &past[PAST - best - overlap..];
-        for k in 0..overlap {
+        for (k, &b) in before[..overlap].iter().enumerate() {
             let w = (k + 1) as f32 / (overlap as f32 + 1.0);
             let i = best - overlap + k;
-            self.period[i] = (self.period[i] * (1.0 - w)) + (before[k] * w);
+            self.period[i] = (self.period[i] * (1.0 - w)) + (b * w);
         }
     }
 

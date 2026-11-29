@@ -19,7 +19,7 @@ use windows::{
             DeviceAndDriverInstallation::{
                 CM_GET_DEVICE_INTERFACE_LIST_FLAGS, CM_Get_DevNode_PropertyW, CM_Get_Device_ID_List_SizeW,
                 CM_Get_Device_ID_ListW, CM_Get_Device_Interface_List_SizeW, CM_Get_Device_Interface_ListW,
-                CM_Get_Device_Interface_PropertyW, CM_Get_Parent, CM_LOCATE_DEVNODE_FLAGS, CM_Locate_DevNodeW,
+                CM_LOCATE_DEVNODE_FLAGS, CM_Locate_DevNodeW,
                 CM_MapCrToWin32Err, CM_NOTIFY_ACTION, CM_NOTIFY_EVENT_DATA, CM_NOTIFY_FILTER, CM_NOTIFY_FILTER_0,
                 CM_NOTIFY_FILTER_0_1, CM_NOTIFY_FILTER_TYPE, CM_Register_Notification, CM_Unregister_Notification,
                 CONFIGRET, HCMNOTIFICATION,
@@ -370,6 +370,8 @@ const CM_GETIDLIST_FILTER_ENUMERATOR: u32 = 0x1;
 const CM_GETIDLIST_FILTER_PRESENT: u32 = 0x100;
 const CM_LOCATE_DEVNODE_NORMAL: u32 = 0;
 const CM_LOCATE_DEVNODE_PHANTOM: u32 = 1;
+const DEVPROP_TYPE_BYTE: u32 = 0x03;
+const DEVPROP_TYPE_UINT16: u32 = 0x05;
 const DEVPROP_TYPE_FILETIME: u32 = 0x10;
 const DEVPROP_TYPE_STRING: u32 = 0x12;
 const DEVPROP_TYPE_GUID: u32 = 0x0D;
@@ -393,25 +395,61 @@ fn locate(id: &str, flags: u32) -> Option<u32> {
         .then_some(dev_inst)
 }
 
-/// Install date of the device's present BTHENUM\DEV_<MAC> entry; re-pairing creates a new entry and date.
-/// With entries on several radios, uses the one of the connected radio; None when none applies or it has no date.
-pub fn get_device_install_date(address: u64) -> Option<SystemTime> {
-    let entries = get_present_dev_nodes(&format!("BTHENUM\\DEV_{address:012X}\\"));
-    let mut entry = *entries.first()?;
-    if entries.len() > 1 {
-        entry = get_connected_entry(address, &entries)?;
-    }
-    read_file_time(entry, &FIRST_INSTALL_DATE).or_else(|| read_file_time(entry, &INSTALL_DATE))
+/// Install dates of the device's BTHENUM\DEV_<MAC> entries, present or not (one per radio instance used). The usbip
+/// radio is a new devnode at every takeover, so only the entries that outlive it (the native radio's) keep a date;
+/// removing the pair in Settings forgets every entry, and pairing again creates a newer one.
+pub fn get_device_entry_dates(address: u64) -> Vec<SystemTime> {
+    get_device_ids(&format!("BTHENUM\\DEV_{address:012X}\\"), CM_GETIDLIST_FILTER_ENUMERATOR)
+        .iter()
+        .filter_map(|id| locate(id, CM_LOCATE_DEVNODE_PHANTOM))
+        .filter_map(|dev_inst| read_file_time(dev_inst, &FIRST_INSTALL_DATE).or_else(|| read_file_time(dev_inst, &INSTALL_DATE)))
+        .collect()
 }
 
-/// Whether any of the device's entries, present or not (one per radio used), has install date `date`.
-pub fn has_device_entry_dated(address: u64, date: SystemTime) -> bool {
-    get_device_ids(&format!("BTHENUM\\DEV_{address:012X}\\"), CM_GETIDLIST_FILTER_ENUMERATOR).iter().any(|id| {
-        locate(id, CM_LOCATE_DEVNODE_PHANTOM).is_some_and(|dev_inst| {
-            read_file_time(dev_inst, &FIRST_INSTALL_DATE).or_else(|| read_file_time(dev_inst, &INSTALL_DATE))
-                == Some(date)
-        })
+/// Bluetooth SIG company ID from the device's Device ID record (Apple 0x004C, Samsung 0x0075), read from any of its
+/// BTHENUM\DEV_<MAC> entries; None when it has no record or the ID was assigned by the USB-IF.
+pub fn bluetooth_vendor_id(address: u64) -> Option<u16> {
+    const VENDOR_ID_SOURCE: DEVPROPKEY =
+        DEVPROPKEY { fmtid: GUID::from_u128(0x2bd67d8b_8beb_48d5_87e0_6cda3428040a), pid: 6 };
+    const VENDOR_ID: DEVPROPKEY = DEVPROPKEY { fmtid: GUID::from_u128(0x2bd67d8b_8beb_48d5_87e0_6cda3428040a), pid: 7 };
+    const BLUETOOTH_SIG: u8 = 1;
+    get_device_ids(&format!("BTHENUM\\DEV_{address:012X}\\"), CM_GETIDLIST_FILTER_ENUMERATOR).iter().find_map(|id| {
+        let dev_inst = locate(id, CM_LOCATE_DEVNODE_PHANTOM)?;
+        let source: u8 = read_property(dev_inst, &VENDOR_ID_SOURCE, DEVPROP_TYPE_BYTE)?;
+        (source == BLUETOOTH_SIG).then(|| read_property::<u16>(dev_inst, &VENDOR_ID, DEVPROP_TYPE_UINT16)).flatten()
     })
+}
+
+/// Whether Windows lists a service entry (BTHENUM\{uuid}..., present or not) of the device: one exists for every
+/// service record it found at pairing, driver or not, so no radio traffic is needed.
+pub fn has_service_entry(address: u64, service: &GUID) -> bool {
+    any_service_entry(address, service, CM_GETIDLIST_FILTER_ENUMERATOR)
+}
+
+/// Whether the device's service entry is present: Windows removes it while the service is turned off for the device
+/// (Services tab of the device, or BluetoothSetServiceState).
+pub fn has_present_service_entry(address: u64, service: &GUID) -> bool {
+    any_service_entry(address, service, CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT)
+}
+
+fn any_service_entry(address: u64, service: &GUID, filter: u32) -> bool {
+    let suffix = format!("&{address:012X}_");
+    get_device_ids(&service_prefix(service), filter).iter().any(|id| id.to_ascii_uppercase().contains(&suffix))
+}
+
+fn service_prefix(service: &GUID) -> String {
+    format!("BTHENUM\\{{{service:?}}}")
+}
+
+fn read_property<T: Copy + Default>(dev_inst: u32, key: &DEVPROPKEY, expected: u32) -> Option<T> {
+    let mut value = T::default();
+    let mut size = size_of::<T>() as u32;
+    let mut kind = DEVPROPTYPE::default();
+    (unsafe { CM_Get_DevNode_PropertyW(dev_inst, key, &mut kind, Some((&mut value as *mut T).cast()), &mut size, 0) }
+        == CR_SUCCESS
+        && kind.0 == expected
+        && size == size_of::<T>() as u32)
+        .then_some(value)
 }
 
 /// Present BTHENUM instance ids starting with `prefix`, ignoring case.
@@ -455,83 +493,12 @@ fn get_device_ids(prefix: &str, flags: u32) -> Vec<String> {
         .collect()
 }
 
-fn get_present_dev_nodes(prefix: &str) -> Vec<u32> {
-    get_present_device_ids(prefix).iter().filter_map(|id| locate(id, CM_LOCATE_DEVNODE_NORMAL)).collect()
-}
-
-// The entry whose grandparent (entry, BTHBRB bus, radio) is the radio the device is connected through.
-fn get_connected_entry(address: u64, entries: &[u32]) -> Option<u32> {
-    for path in get_interfaces(&RADIO_INTERFACE) {
-        if !is_connected_through(&path, address) {
-            continue;
-        }
-        let Some(radio) = get_interface_dev_node(&path) else {
-            continue;
-        };
-        for &entry in entries {
-            let mut bus = 0u32;
-            let mut parent = 0u32;
-            if unsafe { CM_Get_Parent(&mut bus, entry, 0) } == CR_SUCCESS
-                && unsafe { CM_Get_Parent(&mut parent, bus, 0) } == CR_SUCCESS
-                && parent == radio
-            {
-                return Some(entry);
-            }
-        }
-    }
-    None
-}
-
 fn new_device_info(address: u64) -> BluetoothDeviceInfo {
     BluetoothDeviceInfo {
         dwSize: size_of::<BluetoothDeviceInfo>() as u32,
         Address: BLUETOOTH_ADDRESS { Anonymous: BLUETOOTH_ADDRESS_0 { ullLong: address } },
         ..Default::default()
     }
-}
-
-fn is_connected_through(radio_path: &str, address: u64) -> bool {
-    let path = wide(radio_path);
-    let Ok(radio) = (unsafe {
-        CreateFileW(
-            PCWSTR(path.as_ptr()),
-            FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAGS_AND_ATTRIBUTES(0),
-            None,
-        )
-    }) else {
-        return false;
-    };
-    let mut info = new_device_info(address);
-    let connected = unsafe { BluetoothGetDeviceInfo(Some(radio), &mut info) } == ERROR_SUCCESS && info.fConnected.as_bool();
-    close_handle(radio);
-    connected
-}
-
-fn get_interface_dev_node(path: &str) -> Option<u32> {
-    let path = wide(path);
-    let mut id = [0u16; MAX_DEVICE_ID_LENGTH + 1];
-    let mut size = ((MAX_DEVICE_ID_LENGTH + 1) * 2) as u32;
-    let mut kind = DEVPROPTYPE::default();
-    if unsafe {
-        CM_Get_Device_Interface_PropertyW(
-            PCWSTR(path.as_ptr()),
-            &DEVICE_INSTANCE_ID,
-            &mut kind,
-            Some(id.as_mut_ptr().cast()),
-            &mut size,
-            0,
-        )
-    } != CR_SUCCESS
-        || kind.0 != DEVPROP_TYPE_STRING
-    {
-        return None;
-    }
-    id[MAX_DEVICE_ID_LENGTH] = 0;
-    locate(&unsafe { read_wide(id.as_ptr()) }, CM_LOCATE_DEVNODE_NORMAL)
 }
 
 /// DateTime.FromFileTimeUtc: 100 ns ticks since 1601-01-01 UTC.
@@ -620,13 +587,15 @@ pub fn try_find_paired_device(address: u64) -> Option<(HANDLE, BluetoothDeviceIn
     found
 }
 
+/// The stereo audio (A2DP sink) service.
+pub const A2DP_SINK: GUID = GUID::from_u128(0x0000110B_0000_1000_8000_00805F9B34FB);
+
 /// Turns the pair's A2DP sink service off and on again in Windows, which sets its stereo audio up from scratch while the
 /// link and the AAP session stay up (a few seconds of silence). None when the pair is not found or was just
 /// reconnected, else the two results. One reconnect at a time: the mic, the lost-output heal and the stereo check
 /// all call this, and a second cycle right after the first would see the first's "off" as a fault.
 pub fn reconnect_a2dp(address: u64) -> Option<(u32, u32)> {
     use std::{collections::HashMap, sync::Mutex, time::{Duration, Instant}};
-    const A2DP_SINK: GUID = GUID::from_u128(0x0000110B_0000_1000_8000_00805F9B34FB);
     const SETTLE: Duration = Duration::from_secs(10);
     // Pair -> its last reconnect.
     static LAST: Mutex<Option<HashMap<u64, Instant>>> = Mutex::new(None);
@@ -917,5 +886,15 @@ pub fn wpn_fp_set_ftz_daz() {
     unsafe {
         use std::arch::x86_64::{_mm_getcsr, _mm_setcsr};
         _mm_setcsr(_mm_getcsr() | 0x8040);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn service_entries_are_named_by_their_uuid_in_braces() {
+        assert_eq!(service_prefix(&GUID::from_u128(0x74EC2172_0BAD_4D01_8F77_997B2BE0722A)), AAP_SERVICE_PREFIX);
     }
 }

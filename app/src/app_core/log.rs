@@ -11,7 +11,7 @@ use std::{
         Condvar, Mutex, MutexGuard, Once,
         atomic::{AtomicU32, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows::Win32::{
     Foundation::SYSTEMTIME,
@@ -48,6 +48,9 @@ static QUEUE: Mutex<VecDeque<Entry>> = Mutex::new(VecDeque::new());
 static PENDING: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 // The open file, under the write lock.
 static WRITER: Mutex<Option<BufWriter<File>>> = Mutex::new(None);
+// After a failed cut, when the next may run.
+static NEXT_CUT: Mutex<Option<Instant>> = Mutex::new(None);
+const CUT_RETRY: Duration = Duration::from_secs(60);
 static START: Once = Once::new();
 static NEXT_THREAD: AtomicU32 = AtomicU32::new(1);
 
@@ -156,9 +159,13 @@ fn drain(writer: &mut Option<BufWriter<File>>) {
     match written {
         Ok(false) => {}
         Ok(true) => {
-            *writer = None;
-            // A failed cut leaves the file as it is; the next drain tries again.
-            let _ = cut_oldest();
+            // A failed cut leaves the file as it is and is tried again only after CUT_RETRY: each try copies
+            // MAX_BYTES / 2, too much for every drain.
+            let mut next_cut = lock(&NEXT_CUT);
+            if next_cut.is_none_or(|at| Instant::now() >= at) {
+                *writer = None;
+                *next_cut = cut_oldest().err().map(|_| Instant::now() + CUT_RETRY);
+            }
         }
         // Disk full or file gone: drop this batch, reopen next time.
         Err(_) => *writer = None,

@@ -1,0 +1,25 @@
+# SHA-256 of every native file Release.ps1 bundles, as "<sha256>  <path under -NativeDir>". Release.ps1 stops when a
+# file is missing or differs, and bundles exactly these files. Change a hash only on purpose, after checking where the
+# new file came from. Taken from the files Near 2.0.0 shipped.
+
+# Native DLLs and the DeepFilterNet 3 model, loaded from Near.exe's folder.
+0c42dc4e278f0968fdf9ebf1b1e54a74c657a9942e70803e453c91993451cf4c  onnxruntime.dll
+7ff29e7aa1f48a2cc392f1eda44e81e52a0d272e0930692ba761a11d51217c02  deepfilter.dll
+c94d91f70911001c946e0fabb4aa9adc37045f45a03b56008cb0c8244cb63616  DeepFilterNet3_onnx.tar.gz
+9a6d9af69c10d502a0eb37bed54b954a1946f705c8f846bf39168ec778a9b8c9  rnnoise.dll
+5e2d8c0626d7a543de9d12fe943dbf7ab555753d7e92d6e030def0669739e8bf  webrtc_apm.dll
+9bb2ffff39978e125e7e9bbedd110887e650cce05cc86415e8df4ebdf48e3919  near_native.dll
+c438f1567b4419fc0167d0cc88e82e7b559e7bbc01c31aaabd1eb2ca3a3ba4c1  avcodec-61.dll
+2384ed4b923a498850e94adaa52163fcde6c2dc7d5aebc9105988e04d12f73c8  avutil-59.dll
+0636eae09ffe52b2ef0ae9690c8da91dcc93f6a8a37de4132bb5623d3ea562a3  swresample-5.dll
+
+# MIC MODELS: one line per model file the voice catalog (voice/src/lib.rs) loads; keep this list equal to the catalog.
+# NSNet2 (nsnet2_48k.onnx) and FastEnhancer-L (fastenhancer48k_l.onnx) are left out, as the catalog drops them.
+7f0575a5cec0ba4ffd8f8bd657e06d007e4ccdd955d76faab922b9d3291dc14b  models\dpdfnet2_48khz_hr.onnx
+7b3afbb260a08fe9af3d16e3bda992971be1e7e951d1dee7c2d235f5c43f5631  models\dpdfnet8_48khz_hr.onnx
+70e23bba3d41e80d30ebc5eba39d9df64f0e0315f31c772022bb17576c4d96bf  models\fastenhancer48k_b.onnx
+c7da800810b583f4734d757c6e14d235f3eec81476121b595743e5866b66efa2  models\fastenhancer48k_m.onnx
+f04ece2beed330da367264c54cedded62f65a117fbde5c005d3a88fc796d0ba3  models\fastenhancer48k_s.onnx
+1993a3f58ae95d959123b3d28779c2800e0f016d6f4e1177f1213144f301b89c  models\fastenhancer48k_t.onnx
+35e0aa36dabe7faa2a21dadad3c4e2702c52520ba43b277c16a8c63e0815d8cc  models\fevd_gtcrn_spec.onnx
+b4718df6228e7bdf1a8a435cf98f838636eb2fd331acabf86ba87c5192ebcb87  models\gtcrn_simple.onnx

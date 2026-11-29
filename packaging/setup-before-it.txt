@@ -1,0 +1,19 @@
+Prima di installare Near
+
+Near dà ai tuoi AirPods tutti i loro controlli su Windows. Per parlare con loro, Near gestisce da sé il tuo adattatore Bluetooth USB, tramite un piccolo servizio di Windows.
+
+Questa installazione:
+
+  - Installa Near e Near Bluetooth Service.
+  - Installa i driver USB di usbip-win2 (gratuiti, firmati da Microsoft), se non sono ancora su questo PC.
+  - Prende in carico il tuo adattatore Bluetooth USB. Gli altri dispositivi Bluetooth continuano a funzionare come sempre.
+
+La tua privacy
+
+Near non ha account, abbonamenti né telemetria. Tutto resta su questo PC. L'unica cosa che Near chiede a Internet è se c'è una nuova versione, e la scarica solo quando scegli di aggiornare.
+
+Rimuovere Near
+
+Disinstalla Near da Impostazioni > App. L'adattatore Bluetooth torna al driver di Windows, e scegli tu se tenere le impostazioni di Near. usbip-win2 resta installato per altre app; puoi rimuoverlo a parte.
+
+Near è software libero con licenza GNU GPL versione 3, riportata nella pagina successiva. È fornito senza garanzia. AirPods è un marchio di Apple Inc. Near è un progetto indipendente.

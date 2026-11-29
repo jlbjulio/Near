@@ -2,6 +2,7 @@
 //! headphones through the standard GATT Battery Service of Windows' LE record for the same address.
 use crate::app_core::{log, native};
 use std::{
+    collections::HashMap,
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -15,8 +16,9 @@ use windows::{
             BluetoothCacheMode, BluetoothDevice, BluetoothLEDevice, GenericAttributeProfile::GattCommunicationStatus,
             Rfcomm::RfcommDeviceService,
         },
-        Enumeration::DeviceInformation,
+        Enumeration::{DeviceInformation, DeviceInformationUpdate, DeviceWatcher},
     },
+    Foundation::TypedEventHandler,
     Networking::Sockets::{SocketProtectionLevel, StreamSocket},
     Storage::Streams::{DataReader, InputStreamOptions},
     Win32::{
@@ -26,11 +28,16 @@ use windows::{
         },
         Foundation::{ERROR_HANDLE_EOF, ERROR_NO_MORE_ITEMS, ERROR_TIMEOUT},
     },
-    core::{Error, GUID, HRESULT, Result},
+    core::{Error, GUID, HRESULT, HSTRING, Ref, Result},
 };
 
+// Without the connection watcher the device list is polled; with it, only re-read on a change or this rarely.
 const POLL: Duration = Duration::from_secs(10);
-const STANDARD_INTERVAL: Duration = Duration::from_secs(60);
+const WATCHED_POLL: Duration = Duration::from_secs(300);
+// Connection events come in bursts (one per profile): one re-read after them.
+const CHANGE_DELAY: Duration = Duration::from_secs(1);
+// Each uncached battery read can make dual-mode headphones open an LE connection; readings expire after EXPIRY.
+const STANDARD_INTERVAL: Duration = Duration::from_secs(300);
 const EXPIRY: Duration = Duration::from_secs(600);
 const GALAXY_FIRST_DELAY: Duration = Duration::from_secs(30);
 const GALAXY_MAX_DELAY: Duration = Duration::from_secs(600);
@@ -38,12 +45,12 @@ const GALAXY_MAX_DELAY: Duration = Duration::from_secs(600);
 const STOP_CHECK: Duration = Duration::from_millis(100);
 const BATTERY_SERVICE: GUID = GUID::from_u128(0x0000180f_0000_1000_8000_00805f9b34fb);
 const BATTERY_LEVEL: GUID = GUID::from_u128(0x00002a19_0000_1000_8000_00805f9b34fb);
-// In order of preference; only the last one speaks the legacy framing.
-const GALAXY_SERVICES: [GUID; 3] = [
-    GUID::from_u128(0x00001101_0000_1000_8000_00805f9b34fb),
-    GUID::from_u128(0x2e73a4ad_332d_41fc_90e2_16bef06523f2),
-    GUID::from_u128(0x00001102_0000_1000_8000_00805f9b34fd),
-];
+// Samsung's own status services, in order of preference; only the last one speaks the legacy framing.
+const GALAXY_SERVICES: [GUID; 2] =
+    [GUID::from_u128(0x2e73a4ad_332d_41fc_90e2_16bef06523f2), GUID::from_u128(0x00001102_0000_1000_8000_00805f9b34fd)];
+// Bluetooth SIG company IDs.
+const SAMSUNG: u16 = 0x0075;
+const APPLE: u16 = 0x004C;
 const NAME_HINTS: [&str; 8] = ["airpods", "beats", "buds", "headphone", "headset", "wh-", "wf-", "auricular"];
 
 #[derive(Clone, PartialEq, Debug)]
@@ -87,6 +94,8 @@ type IsAirPods = Arc<dyn Fn(u64) -> bool + Send + Sync>;
 enum Message {
     Stop,
     Loaded(u64, Result<u32>),
+    // A Bluetooth device connected or disconnected.
+    Changed,
 }
 
 #[derive(Default)]
@@ -172,7 +181,7 @@ impl OtherHeadphones {
         lock(&self.shared.handlers).push(Arc::new(handler));
     }
 
-    /// Starts one background worker (polls the connected-device list about every 10 s).
+    /// Starts one background worker (re-reads the device list when a Bluetooth device connects or disconnects).
     pub fn start(self: &Arc<Self>) {
         let (sender, receiver) = mpsc::channel();
         {
@@ -189,7 +198,9 @@ impl OtherHeadphones {
             is_airpods: self.is_airpods.clone(),
             sender,
             devices: Vec::new(),
+            vendors: HashMap::new(),
             chosen: None,
+            samsung: false,
             galaxy: None,
             generation: 0,
             next_galaxy: now,
@@ -266,7 +277,11 @@ struct Worker {
     sender: Sender<Message>,
     // The last list Windows returned.
     devices: Vec<Headphones>,
+    // Bluetooth SIG company ID per address, read once.
+    vendors: HashMap<u64, Option<u16>>,
     chosen: Option<Headphones>,
+    // `chosen` are Galaxy Buds.
+    samsung: bool,
     galaxy: Option<Galaxy>,
     generation: u64,
     next_galaxy: Instant,
@@ -281,18 +296,35 @@ impl Worker {
             log::warn("headphones", format!("COM not available: {e}"));
             return;
         }
+        let watcher = match watch_connections(self.sender.clone()) {
+            Ok(watcher) => Some(watcher),
+            Err(e) => {
+                log::warn("headphones", format!("connection changes not watched, polling: {e}"));
+                None
+            }
+        };
+        let every = if watcher.is_some() { WATCHED_POLL } else { POLL };
         let mut next_poll = Instant::now();
         while !self.shared.stopped() {
-            if Instant::now() >= next_poll {
-                self.poll();
-                next_poll = Instant::now() + POLL;
+            let now = Instant::now();
+            if now >= next_poll {
+                self.poll(true);
+                next_poll = Instant::now() + every;
                 continue;
             }
-            match receiver.recv_timeout(next_poll.saturating_duration_since(Instant::now())) {
+            if now >= self.next_read() {
+                self.poll(false);
+                continue;
+            }
+            match receiver.recv_timeout(next_poll.min(self.next_read()).saturating_duration_since(now)) {
                 Ok(Message::Loaded(generation, result)) => self.loaded(generation, result),
+                Ok(Message::Changed) => next_poll = next_poll.min(Instant::now() + CHANGE_DELAY),
                 Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {}
             }
+        }
+        if let Some(watcher) = watcher {
+            let _ = watcher.Stop();
         }
         if let Some(galaxy) = self.galaxy.take() {
             galaxy.close(&self.shared);
@@ -300,19 +332,37 @@ impl Worker {
         lock(&self.shared.state).reading = None;
     }
 
-    fn poll(&mut self) {
+    // When the chosen headphones are next due for a battery read or a status channel attempt.
+    fn next_read(&self) -> Instant {
+        let far = Instant::now() + WATCHED_POLL;
+        if self.chosen.is_none() || self.galaxy.is_some() {
+            return far;
+        }
+        let galaxy = if self.samsung { self.next_galaxy } else { far };
+        galaxy.min(self.next_standard)
+    }
+
+    // `list`: read Windows' device list again (a connection changed, or the slow safety poll).
+    fn poll(&mut self, list: bool) {
         // A failed read is not a disconnection: keep the last list until a read succeeds.
-        if let Some(devices) = catalog() {
+        if list && let Some(devices) = catalog() {
             self.devices = devices;
         }
         let previous = self.chosen.as_ref().map(|d| d.address);
-        let chosen = choose(&self.devices, previous, &*self.is_airpods).cloned();
+        for d in &self.devices {
+            self.vendors.entry(d.address).or_insert_with(|| native::bluetooth_vendor_id(d.address));
+        }
+        let vendor = |address: u64| self.vendors.get(&address).copied().flatten();
+        // Apple's (AirPods the service does not list right now, e.g. during a re-plug) are never generic headphones.
+        let chosen = choose(&self.devices, previous, &|a| (self.is_airpods)(a) || vendor(a) == Some(APPLE)).cloned();
         if chosen.as_ref().map(|d| d.address) != previous {
             if let Some(d) = &self.chosen {
                 log::info("headphones", format!("{} disconnected", d.name));
             }
+            self.samsung =
+                chosen.as_ref().is_some_and(|d| is_galaxy(vendor(d.address), |s| native::has_service_entry(d.address, s)));
             if let Some(d) = &chosen {
-                log::info("headphones", format!("{} connected", d.name));
+                log::info("headphones", format!("{} connected{}", d.name, if self.samsung { " (Galaxy Buds)" } else { "" }));
             }
             self.shared.publish(None);
             self.next_standard = Instant::now();
@@ -321,7 +371,7 @@ impl Worker {
         self.chosen = chosen;
         self.shared.expire();
 
-        let buds = self.chosen.clone().filter(|d| is_galaxy(&d.name));
+        let buds = self.chosen.clone().filter(|_| self.samsung);
         if self.galaxy.as_ref().is_some_and(|g| buds.as_ref().is_none_or(|b| b.address != g.address)) {
             self.end_galaxy();
         }
@@ -333,7 +383,8 @@ impl Worker {
             self.open_galaxy(buds);
         }
 
-        if let Some(d) = self.chosen.clone().filter(|d| !is_galaxy(&d.name) && Instant::now() >= self.next_standard) {
+        // Everything else, and Galaxy Buds while their status channel is closed, through the GATT Battery Service.
+        if let Some(d) = self.chosen.clone().filter(|_| self.galaxy.is_none() && Instant::now() >= self.next_standard) {
             self.next_standard = Instant::now() + STANDARD_INTERVAL;
             self.read_standard(&d);
         }
@@ -464,7 +515,8 @@ fn receive(galaxy: &mut Galaxy, result: Result<u32>) -> Result<Option<BudsStatus
 fn connect_galaxy(shared: &Shared, buds: &Headphones, generation: u64) -> Result<Option<Galaxy>> {
     let stop = &shared.stop;
     let device = wait!(stop, BluetoothDevice::FromBluetoothAddressAsync(buds.address)?, 5)?;
-    let services = wait!(stop, device.GetRfcommServicesWithCacheModeAsync(BluetoothCacheMode::Uncached)?, 5)?;
+    // Windows read the service records at pairing: no query over the air.
+    let services = wait!(stop, device.GetRfcommServicesWithCacheModeAsync(BluetoothCacheMode::Cached)?, 5)?;
     let services: Vec<RfcommDeviceService> = services.Services()?.into_iter().collect();
     let id = |s: &RfcommDeviceService| s.ServiceId().and_then(|i| i.Uuid()).ok();
     let service = GALAXY_SERVICES.iter().find_map(|g| services.iter().find(|s| id(s) == Some(*g)));
@@ -472,7 +524,7 @@ fn connect_galaxy(shared: &Shared, buds: &Headphones, generation: u64) -> Result
         let _ = device.Close();
         return Ok(None);
     };
-    let legacy = id(&service) == Some(GALAXY_SERVICES[2]);
+    let legacy = id(&service) == Some(GALAXY_SERVICES[1]);
     let socket = StreamSocket::new()?;
     {
         let mut state = lock(&shared.state);
@@ -541,7 +593,7 @@ fn read_level(stop: &AtomicBool, device: &BluetoothLEDevice) -> Result<Option<u8
     let level = (|| -> Result<Option<u8>> {
         let characteristics = wait!(
             stop,
-            service.GetCharacteristicsForUuidWithCacheModeAsync(BATTERY_LEVEL, BluetoothCacheMode::Uncached)?,
+            service.GetCharacteristicsForUuidWithCacheModeAsync(BATTERY_LEVEL, BluetoothCacheMode::Cached)?,
             3
         )?;
         if characteristics.Status()? != GattCommunicationStatus::Success {
@@ -607,8 +659,33 @@ fn is_headphones(class_of_device: u32, name: &str) -> bool {
     class_of_device & 0x1f00 == 0x400 || NAME_HINTS.iter().any(|hint| lower.contains(hint))
 }
 
-fn is_galaxy(name: &str) -> bool {
-    name.to_lowercase().contains("buds")
+// Samsung's company ID, or one of Samsung's own status services: never the name, which other brands share.
+fn is_galaxy(vendor: Option<u16>, has_service: impl Fn(&GUID) -> bool) -> bool {
+    vendor == Some(SAMSUNG) || GALAXY_SERVICES.iter().any(has_service)
+}
+
+// Raises `Message::Changed` whenever a Bluetooth Classic device connects (enters the watcher's set) or disconnects
+// (leaves it).
+fn watch_connections(sender: Sender<Message>) -> Result<DeviceWatcher> {
+    // A Bluetooth Classic association endpoint that is connected.
+    const CONNECTED: &str = r#"System.Devices.DevObjectType:=5 AND System.Devices.Aep.ProtocolId:="{E0CBF06C-CD8B-4647-BB8A-263B43F0F974}" AND System.Devices.Aep.IsConnected:=System.StructuredQueryType.Boolean#True"#;
+    let watcher = DeviceInformation::CreateWatcherAqsFilter(&HSTRING::from(CONNECTED))?;
+    let changed = move |sender: &Sender<Message>| {
+        let _ = sender.send(Message::Changed);
+    };
+    let added = sender.clone();
+    watcher.Added(&TypedEventHandler::new(move |_: Ref<DeviceWatcher>, _: Ref<DeviceInformation>| {
+        changed(&added);
+        Ok(())
+    }))?;
+    watcher.Removed(&TypedEventHandler::new(move |_: Ref<DeviceWatcher>, _: Ref<DeviceInformationUpdate>| {
+        changed(&sender);
+        Ok(())
+    }))?;
+    // Windows raises later additions and removals only to a watcher that also handles updates.
+    watcher.Updated(&TypedEventHandler::new(|_: Ref<DeviceWatcher>, _: Ref<DeviceInformationUpdate>| Ok(())))?;
+    watcher.Start()?;
+    Ok(watcher)
 }
 
 // The connected headphones the AirPods side does not handle, staying on the previous choice while it is connected.
@@ -848,8 +925,16 @@ mod tests {
         assert!(is_headphones(0x0, "Mis Auriculares"));
         assert!(!is_headphones(0x002540, "MX Keys"));
         assert!(!is_headphones(0x5a020c, "Pixel 8"));
-        assert!(is_galaxy("Galaxy Buds FE"));
-        assert!(!is_galaxy("WF-1000XM4"));
+    }
+
+    #[test]
+    fn galaxy_buds_are_told_by_samsungs_id_or_service_never_by_name() {
+        let none = |_: &GUID| false;
+        assert!(is_galaxy(Some(SAMSUNG), none));
+        assert!(is_galaxy(None, |s: &GUID| *s == GALAXY_SERVICES[1]));
+        // Pixel Buds and the like: another company, only the generic serial port service.
+        assert!(!is_galaxy(Some(0x00E0), |s: &GUID| *s == GUID::from_u128(0x00001101_0000_1000_8000_00805f9b34fb)));
+        assert!(!is_galaxy(Some(APPLE), none));
     }
 
     #[test]

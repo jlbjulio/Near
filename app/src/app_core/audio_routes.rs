@@ -400,7 +400,9 @@ impl ConnectionRoutes {
 fn ears_of(session: &AapSession) -> [Option<bool>; 2] {
     let state = session.state();
     let state = state.ear_source();
-    [state.primary_ear(), state.secondary_ear()].map(|ear| match ear {
+    // Over-ear models report one status: both ears follow it, so taking them off switches to the speakers.
+    let secondary = if state.is_over_ear() { state.primary_ear() } else { state.secondary_ear() };
+    [state.primary_ear(), secondary].map(|ear| match ear {
         Some(EarStatus::InEar) => Some(true),
         Some(EarStatus::OutOfEar | EarStatus::InCase) => Some(false),
         _ => None,
@@ -421,10 +423,26 @@ struct Pass {
     address: u64,
     router: Router,
     saved: ConnectionRoutes,
+    // `saved` was captured while no pair was linked, so it is still the mixer to restore for any pair.
+    saved_idle: bool,
     linked: bool,
     restore_until: Option<Instant>,
     // The real output that was Windows' default while the pair was away: where its sound goes back to.
     before: Option<String>,
+}
+
+impl Pass {
+    fn retarget(&mut self, address: u64) {
+        if address == self.address {
+            return;
+        }
+        // The output in use before any pair came stays the target when Near moves to another pair, and so does a
+        // mixer default saved while none was linked.
+        let before = self.before.take();
+        let (saved, saved_idle) =
+            if self.saved_idle { (std::mem::take(&mut self.saved), true) } else { (ConnectionRoutes::default(), false) };
+        *self = Pass { address, before, saved, saved_idle, ..Pass::default() };
+    }
 }
 
 /// Runs the routing above on the pair Near shows. Create before `ConnectionManager::start`; dispose on exit.
@@ -480,6 +498,8 @@ impl AudioRouting {
             }
             Err(e) => log::warn("routes", format!("device changes not followed: 0x{:08X}", e.code().0)),
         }
+        // A first pass at start saves the current mixer default before any connect can replace it.
+        routing.kick();
         routing
     }
 
@@ -557,21 +577,24 @@ impl AudioRouting {
         let session = self.connections.session();
         let address = session.as_ref().map_or_else(|| self.connections.last_used(), |s| s.address());
         let mut pass = self.pass.lock().unwrap_or_else(|e| e.into_inner());
-        if address != pass.address {
-            // The output in use before any pair came stays the target when Near moves to another pair.
-            let before = pass.before.take();
-            *pass = Pass { address, before, ..Pass::default() };
-        }
-        if address == 0 {
-            return Ok(());
-        }
+        pass.retarget(address);
         let enumerator = native::create_enumerator()?;
         let mut routes = WindowsRoutes(&enumerator);
         let pair = Pair::of(address);
         let outputs = outputs(&enumerator, LISTED)?;
-        let linked = self.connections.get_devices().iter().any(|d| d.address == address && d.link_up);
+        let devices = self.connections.get_devices();
+        if address == 0 {
+            // No pair used yet: remember the mixer default for the first one that connects.
+            if !devices.iter().any(|d| d.link_up) {
+                pass.saved = ConnectionRoutes::capture(&pair, &outputs, &routes);
+                pass.saved_idle = true;
+            }
+            return Ok(());
+        }
+        let linked = devices.iter().any(|d| d.address == address && d.link_up);
         if !linked {
             pass.saved = ConnectionRoutes::capture(&pair, &outputs, &routes);
+            pass.saved_idle = !devices.iter().any(|d| d.link_up);
             pass.restore_until = None;
             if let Some(id) = routes.current(eConsole)
                 && outputs.iter().any(|e| e.id == id && is_speaker_target(e, &pair))
@@ -586,6 +609,7 @@ impl AudioRouting {
             pass.saved.restore(&pair, &outputs, &mut routes);
         } else if pass.restore_until.take().is_some() {
             pass.saved = ConnectionRoutes::default();
+            pass.saved_idle = false;
         }
         let ui = self.settings.ui();
         if !ui.speaker_switch {
@@ -692,6 +716,21 @@ mod tests {
             routes.defaults.insert(role.0, "sonar".into());
         }
         (pair, outputs, routes)
+    }
+
+    #[test]
+    fn a_mixer_saved_with_no_pair_linked_survives_a_change_of_pair() {
+        let (pair, outputs, routes) = fixture();
+        let mut pass = Pass::default();
+        pass.retarget(1);
+        pass.saved = ConnectionRoutes::capture(&pair, &outputs, &routes);
+        pass.saved_idle = true;
+        pass.retarget(2);
+        assert_eq!(pass.saved.0.len(), 2);
+        // Saved while another pair was linked: that pair's routes do not carry over.
+        pass.saved_idle = false;
+        pass.retarget(3);
+        assert!(pass.saved.0.is_empty());
     }
 
     #[test]

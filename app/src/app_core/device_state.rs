@@ -4,7 +4,7 @@
 use crate::app_core::{aap, log};
 use serde::{Deserialize, Serialize};
 use std::{
-    sync::{Arc, Mutex, MutexGuard, OnceLock},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -385,8 +385,32 @@ pub struct DeviceState {
     inner: Mutex<Inner>,
     /// Pod settings seen on an earlier attach, shown only until the initial report; never merged into this state.
     remembered_settings: PodSettings,
-    // UI display only: the session this one replaced in an automatic re-attach (carry_over).
-    previous: OnceLock<Arc<DeviceState>>,
+    // UI display only: the battery and ear sources of the session this one replaced in an automatic re-attach
+    // (carry_over). Cleared once this session reports both, so earlier sessions are never chained.
+    previous: Mutex<Option<Sources>>,
+}
+
+#[derive(Clone)]
+struct Sources {
+    battery: Arc<DeviceState>,
+    ear: Arc<DeviceState>,
+}
+
+/// A `DeviceState` to read from: the session's own, or a replaced session's carried over.
+pub enum Source<'a> {
+    Own(&'a DeviceState),
+    Carried(Arc<DeviceState>),
+}
+
+impl std::ops::Deref for Source<'_> {
+    type Target = DeviceState;
+
+    fn deref(&self) -> &DeviceState {
+        match self {
+            Source::Own(state) => state,
+            Source::Carried(state) => state,
+        }
+    }
 }
 
 struct Inner {
@@ -463,7 +487,7 @@ impl DeviceState {
                 heart_rate_available: false,
             }),
             remembered_settings,
-            previous: OnceLock::new(),
+            previous: Mutex::new(None),
         })
     }
 
@@ -676,29 +700,66 @@ impl DeviceState {
     }
 
     /// Automatic re-attach: the UI keeps showing `previous`'s battery and ear until this session reports its own.
-    pub fn carry_over(&self, previous: Arc<DeviceState>) {
-        let _ = self.previous.set(previous);
+    pub fn carry_over(self: &Arc<Self>, previous: &Arc<DeviceState>) {
+        let sources = previous.previous.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let own_battery = previous.lock().battery_reported;
+        let own_ear = previous.ear_known();
+        let battery = match &sources {
+            Some(s) if !own_battery => s.battery.clone(),
+            _ => previous.clone(),
+        };
+        let ear = match sources {
+            Some(s) if !own_ear => s.ear,
+            _ => previous.clone(),
+        };
+        *self.previous.lock().unwrap_or_else(|e| e.into_inner()) = Some(Sources { battery, ear });
     }
 
-    /// This session replaced one of the same pair in an automatic re-attach (`carry_over`).
+    /// This session replaced one of the same pair in an automatic re-attach (`carry_over`) and still shows some of
+    /// the replaced session's values.
     pub fn is_carry_over(&self) -> bool {
-        self.previous.get().is_some()
+        self.carried().is_some()
+    }
+
+    // The carried-over sources, dropped once this session reports its own battery and ear status.
+    fn carried(&self) -> Option<Sources> {
+        let mut previous = self.previous.lock().unwrap_or_else(|e| e.into_inner());
+        previous.as_ref()?;
+        if self.lock().battery_reported && self.ear_known() {
+            *previous = None;
+        }
+        previous.clone()
+    }
+
+    // Some ear status is known: a bud's, or the primary one on over-ear models (which have no left or right).
+    fn ear_known(&self) -> bool {
+        let s = self.lock();
+        if s.primary_pod == aap::HEADPHONE_COMPONENT {
+            s.primary_ear.is_some()
+        } else {
+            s.left_ear().is_some() || s.right_ear().is_some()
+        }
     }
 
     /// UI display only: this state, or the replaced session's until the first battery report.
-    pub fn battery_source(&self) -> &DeviceState {
-        match self.previous.get() {
-            Some(previous) if !self.lock().battery_reported => previous.battery_source(),
-            _ => self,
+    pub fn battery_source(&self) -> Source<'_> {
+        match self.carried() {
+            Some(previous) if !self.lock().battery_reported => Source::Carried(previous.battery),
+            _ => Source::Own(self),
         }
     }
 
-    /// UI display only: this state, or the replaced session's until a bud's ear status is known.
-    pub fn ear_source(&self) -> &DeviceState {
-        match self.previous.get() {
-            Some(previous) if self.left_ear().is_none() && self.right_ear().is_none() => previous.ear_source(),
-            _ => self,
+    /// UI display only: this state, or the replaced session's until an ear status is known.
+    pub fn ear_source(&self) -> Source<'_> {
+        match self.carried() {
+            Some(previous) if !self.ear_known() => Source::Carried(previous.ear),
+            _ => Source::Own(self),
         }
+    }
+
+    /// Over-ear models (AirPods Max): one ear status, the primary one.
+    pub fn is_over_ear(&self) -> bool {
+        self.lock().primary_pod == aap::HEADPHONE_COMPONENT
     }
 
     /// Pod settings this session reported or wrote, the rest from `fallback`.
@@ -955,5 +1016,41 @@ fn pod_name(component: u8) -> &'static str {
         aap::RIGHT_COMPONENT => "right",
         aap::HEADPHONE_COMPONENT => "headphone",
         _ => "unknown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> Arc<DeviceState> {
+        DeviceState::new(DeviceCapabilities::NONE, DeviceCapabilities::NONE, PodSettings::default())
+    }
+
+    fn report(state: &DeviceState, ear: EarStatus) {
+        state.set_battery(aap::HEADPHONE_COMPONENT, Battery { percent: Some(50), ..Battery::default() });
+        state.set_primary_pod(aap::HEADPHONE_COMPONENT, false);
+        state.set_primary_ear(Some(ear));
+    }
+
+    #[test]
+    fn carry_over_holds_only_the_sources_and_ends_on_this_sessions_report() {
+        let first = state();
+        report(&first, EarStatus::InEar);
+        assert!(first.is_over_ear());
+        let second = state();
+        second.carry_over(&first);
+        let third = state();
+        third.carry_over(&second);
+        // The third session reads the first one's values directly, not through the second.
+        assert!(std::ptr::eq(&*third.battery_source(), &*first));
+        assert!(std::ptr::eq(&*third.ear_source(), &*first));
+        drop(second);
+        // `first` plus the third session's battery and ear sources.
+        assert_eq!(Arc::strong_count(&first), 3);
+        report(&third, EarStatus::OutOfEar);
+        assert!(!third.is_carry_over());
+        assert_eq!(Arc::strong_count(&first), 1);
+        assert_eq!(third.ear_source().primary_ear(), Some(EarStatus::OutOfEar));
     }
 }

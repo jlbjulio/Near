@@ -57,16 +57,46 @@ const AIRPODS_POLL_LATENCY_US: u32 = 3750;
 pub type UrbSender = Box<dyn Fn(Arc<Urb>) + Send + Sync>;
 /// Sends one of the proxy's own HCI commands (opcode + length + parameters).
 pub type CommandSender = Box<dyn Fn(&[u8]) + Send + Sync>;
+/// Told why the controller lost its state.
+pub type TroubleHandler = Box<dyn Fn(&str) + Send + Sync>;
+/// Told our voice link's info when it comes up, None when it goes down.
+pub type VoiceLinkHandler = Box<dyn Fn(Option<Arc<VoiceLinkInfo>>) + Send + Sync>;
 
 // FirstOfKind: count per command or event kind since the last per-minute summary (kinds in first-seen order).
+#[derive(Default)]
 struct Repeats {
     order: Vec<String>,
     counts: HashMap<String, i32>,
     since: i64,
 }
 
-static REPEATS: LazyLock<Mutex<Repeats>> =
-    LazyLock::new(|| Mutex::new(Repeats { order: Vec::new(), counts: HashMap::new(), since: tick_ms() }));
+impl Repeats {
+    // True for the first of its kind; later ones are only counted.
+    fn first(&mut self, kind: &str) -> bool {
+        if let Some(count) = self.counts.get_mut(kind) {
+            *count += 1;
+            return false;
+        }
+        self.counts.insert(kind.to_string(), 0);
+        self.order.push(kind.to_string());
+        true
+    }
+
+    // The kinds counted since the last summary, as one list; None when there were none.
+    fn summary(&mut self) -> Option<String> {
+        let mut parts = Vec::new();
+        for key in &self.order {
+            let count = self.counts.get_mut(key).expect("counted kind");
+            if *count > 0 {
+                parts.push(format!("{key} x{count}"));
+                *count = 0;
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+}
+
+static REPEATS: LazyLock<Mutex<Repeats>> = LazyLock::new(|| Mutex::new(Repeats { since: tick_ms(), ..Default::default() }));
 
 static NEXT_OBJECT: AtomicU64 = AtomicU64::new(1);
 
@@ -483,13 +513,13 @@ pub struct HciProxy {
     pub(crate) own_opcode: AtomicI32,
     /// The controller lost its state: Hardware_Error, or a changed local version (firmware reloaded or lost).
     /// Raised on a thread of its own.
-    pub(crate) controller_trouble: Mutex<Option<Box<dyn Fn(&str) + Send + Sync>>>,
+    pub(crate) controller_trouble: Mutex<Option<TroubleHandler>>,
     /// The last SCO/eSCO link closed. Raised under the proxy lock on the event pipe thread; return at once.
     pub(crate) call_audio_ended: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// A SCO/eSCO link came up. Raised under the proxy lock on the event pipe thread.
     pub(crate) call_audio_started: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// Our voice link came up (its info) or went down (None). Raised under the proxy lock; return at once.
-    pub(crate) voice_link_changed: Mutex<Option<Box<dyn Fn(Option<Arc<VoiceLinkInfo>>) + Send + Sync>>>,
+    pub(crate) voice_link_changed: Mutex<Option<VoiceLinkHandler>>,
     /// HD voice is on for the pair (set by the engine).
     pub(crate) hd_voice_on: Mutex<Box<dyn Fn(u64) -> bool + Send + Sync>>,
 }
@@ -521,12 +551,12 @@ impl HciProxy {
             std::thread::sleep(delay);
             if let Some(proxy) = me.upgrade() {
                 let mut st = proxy.lock();
-                f(&proxy, &mut *st);
+                f(&proxy, &mut st);
             }
         });
     }
 
-    pub fn set_controller_trouble(&self, handler: Option<Box<dyn Fn(&str) + Send + Sync>>) {
+    pub fn set_controller_trouble(&self, handler: Option<TroubleHandler>) {
         *locked(&self.controller_trouble) = handler;
     }
 
@@ -599,7 +629,7 @@ impl HciProxy {
             self.command_sent_at.store(tick_ms(), SeqCst);
         }
         // First 32 parameter bytes of each opcode's first command, vendor ones included; never key material.
-        if first_of_kind(&format!("command 0x{opcode:04X}")) {
+        if !is_advertising(opcode) && first_of_kind(&format!("command 0x{opcode:04X}")) {
             let parameters = if carries_key(opcode) {
                 "(parameters not logged: they carry a key)".to_string()
             } else {
@@ -792,8 +822,9 @@ impl HciProxy {
 
     fn finish_acl_locked(&self, st: &mut State) {
         let link = st.links.get(&st.acl_handle).cloned();
-        if st.acl_route == Route::Ours && link.is_some() {
-            let link = link.unwrap();
+        if st.acl_route == Route::Ours
+            && let Some(link) = link
+        {
             let ours = std::mem::take(&mut st.acl_ours);
             let payload = &ours[4..st.acl_ours_have];
             if ((ours[1] >> 4) & 3) != 1 {
@@ -1490,8 +1521,9 @@ impl HciProxy {
             self.send_command_locked(st, link, 0x05, id, &[remote as u8, (remote >> 8) as u8, 0, 0, 0, 0]);
             st.ls(link).decline_mut().remote_configured = true;
             self.check_decline_open_locked(st, link);
-        } else if code == 0x04 && ch.is_some() {
-            let ch = ch.unwrap();
+        } else if code == 0x04
+            && let Some(ch) = ch
+        {
             let remote = ch.remote_cid();
             self.send_command_locked(st, link, 0x05, id, &[remote as u8, (remote >> 8) as u8, 0, 0, 0, 0]);
             ch.remote_configured.store(true, SeqCst);
@@ -1541,8 +1573,9 @@ impl HciProxy {
             log::info("hfp", format!("{:012X}: Hands-Free decline: channel closed by the AirPods", link.address));
             self.stop_voice_locked(st, link, "Hands-Free closed by the AirPods");
             self.decline_ended_locked(st, link);
-        } else if code == 0x06 && ch.is_some() {
-            let ch = ch.unwrap();
+        } else if code == 0x06
+            && let Some(ch) = ch
+        {
             self.send_command_locked(st, link, 0x07, id, &cids(ch.local_cid, ch.remote_cid()));
             log::info("aap", format!("{:012X}: channel closed by the AirPods", link.address));
             drop_locked(st, &ch);
@@ -1913,10 +1946,52 @@ pub(crate) fn has_sco_locked(st: &State, address: u64) -> bool {
     st.sco_links.values().any(|&a| a == address)
 }
 
-// Commands whose parameters hold a key: Link_Key / PIN_Code request replies, Remote_OOB_(Extended_)Data request
-// replies, LE_Encrypt, LE_Enable_Encryption, LE_Long_Term_Key_Request_Reply, LE_Add_Device_To_Resolving_List (IRKs).
+// Commands whose parameters may hold a key or pairing value. Link control (OGF 0x01) by default, as its request replies
+// carry link keys, PINs, passkeys and OOB data; only the connection commands below are logged. Also
+// Write_Stored_Link_Key, LE_Encrypt, LE_Enable_Encryption, LE_Long_Term_Key_Request_Reply and
+// LE_Add_Device_To_Resolving_List (IRKs).
 fn carries_key(opcode: u16) -> bool {
-    matches!(opcode, 0x040B | 0x040D | 0x0430 | 0x0445 | 0x2017 | 0x2019 | 0x201A | 0x2027)
+    if opcode >> 10 == 0x01 {
+        // Inquiry (cancel), Create_Connection, Disconnect, Create_Connection_Cancel, Accept / Reject_Connection_Request,
+        // Change_Connection_Packet_Type, Authentication_Requested, Set_Connection_Encryption, Remote_Name_Request
+        // (cancel), Read_Remote_(Extended_)Features, Read_Remote_Version_Information, the (Enhanced_)Setup / Accept /
+        // Reject_Synchronous_Connection commands.
+        return !matches!(
+            opcode,
+            0x0401
+                | 0x0402
+                | 0x0405
+                | 0x0406
+                | 0x0408
+                | 0x0409
+                | 0x040A
+                | 0x040F
+                | 0x0411
+                | 0x0413
+                | 0x0419
+                | 0x041A
+                | 0x041B
+                | 0x041C
+                | 0x041D
+                | 0x0428
+                | 0x0429
+                | 0x042A
+                | 0x043D
+                | 0x043E
+        );
+    }
+    matches!(opcode, 0x0C11 | 0x2017 | 0x2019 | 0x201A | 0x2027)
+}
+
+// Return_Link_Keys, Link_Key_Notification, User_Passkey_Notification, LE Generate_DHKey_Complete.
+fn event_carries_secret(e: &[u8]) -> bool {
+    matches!(e[0], 0x15 | 0x18 | 0x3B) || (e[0] == 0x3E && e.len() >= 3 && e[2] == 0x09)
+}
+
+// Legacy and extended LE advertising (parameters, data, enable, sets): Windows repeats them all day, and their
+// failures still log.
+fn is_advertising(opcode: u16) -> bool {
+    matches!(opcode, 0x2006..=0x200A | 0x2035..=0x2039 | 0x203C | 0x203D)
 }
 
 // Skips advertising reports and Number_Of_Completed_Packets. Failed commands and link events (connection,
@@ -1926,11 +2001,10 @@ fn log_event(e: &[u8]) {
     if e[0] == 0x13 || (e[0] == 0x3E && e.len() >= 3 && matches!(e[2], 0x02 | 0x0B | 0x0D)) {
         return;
     }
-    // Return_Link_Keys, Link_Key_Notification, LE Generate_DHKey_Complete.
-    let secret = matches!(e[0], 0x15 | 0x18) || (e[0] == 0x3E && e.len() >= 3 && e[2] == 0x09);
+    let secret = event_carries_secret(e);
     if e[0] == 0x0E && e.len() >= 6 {
         let opcode = u16_at(e, 3);
-        if e[5] != 0 || first_of_kind(&format!("command complete 0x{opcode:04X}")) {
+        if e[5] != 0 || (!is_advertising(opcode) && first_of_kind(&format!("command complete 0x{opcode:04X}"))) {
             let parameters = if answer_carries_secret(opcode) {
                 "(return parameters not logged)".to_string()
             } else {
@@ -1940,7 +2014,7 @@ fn log_event(e: &[u8]) {
         }
     } else if e[0] == 0x0F && e.len() >= 6 {
         let opcode = u16_at(e, 4);
-        if e[2] != 0 || first_of_kind(&format!("command status 0x{opcode:04X}")) {
+        if e[2] != 0 || (!is_advertising(opcode) && first_of_kind(&format!("command status 0x{opcode:04X}"))) {
             log::info("hci", format!("command status 0x{opcode:04X} status {}", e[2]));
         }
     } else {
@@ -1960,29 +2034,18 @@ fn log_event(e: &[u8]) {
     }
 }
 
-// True for the first command or event of its kind; later ones are only counted, as one line per kind at most once a
+// True for the first command or event of its kind; later ones are only counted, all kinds in one line at most once a
 // minute.
 fn first_of_kind(kind: &str) -> bool {
     let mut r = locked(&REPEATS);
     let elapsed = tick_ms() - r.since;
     if elapsed >= 60_000 {
-        let r = &mut *r;
-        for key in &r.order {
-            let count = r.counts.get_mut(key).expect("counted kind");
-            if *count > 0 {
-                log::info("hci", format!("{key} x{count} in the last {} s", elapsed / 1000));
-                *count = 0;
-            }
+        if let Some(summary) = r.summary() {
+            log::info("hci", format!("repeated in the last {} s: {summary}", elapsed / 1000));
         }
         r.since += elapsed;
     }
-    if let Some(count) = r.counts.get_mut(kind) {
-        *count += 1;
-        return false;
-    }
-    r.counts.insert(kind.to_string(), 0);
-    r.order.push(kind.to_string());
-    true
+    r.first(kind)
 }
 
 // Command answers with secrets: Read_Local_OOB_(Extended_)Data (pairing values), LE_Encrypt, LE_Rand.
@@ -2329,5 +2392,67 @@ mod tests {
         let mut st = proxy.lock();
         proxy.on_own_avdtp_answer_locked(&mut st, &link, &[0x32]);
         assert_eq!(st.ls_ref(&link).avdtp.as_ref().unwrap().own_label, 3);
+    }
+
+    #[test]
+    fn only_a_successful_avdtp_connection_response_opens_a_channel() {
+        let proxy = HciProxy::new();
+        let link = Link::new(0x0001, 0x1122_3344_5566, false);
+        let mut st = proxy.lock();
+        st.add_link(link.clone());
+        // Connection Response id 7: DCID 0x0050, SCID 0x0040, result, status 0.
+        let response = |result: u16| {
+            let mut s = vec![0x03, 7, 8, 0, 0x50, 0, 0x40, 0];
+            s.extend_from_slice(&result.to_le_bytes());
+            s.extend_from_slice(&[0, 0]);
+            s
+        };
+        st.ls(&link).avdtp_requests.insert(7, 0x0040);
+        proxy.note_inbound_signaling_locked(&mut st, &link, &response(1));
+        assert!(st.ls_ref(&link).avdtp_requests.contains_key(&7), "pending keeps the request");
+        proxy.note_inbound_signaling_locked(&mut st, &link, &response(4));
+        assert!(st.ls_ref(&link).avdtp.is_none());
+        assert!(st.ls_ref(&link).avdtp_requests.is_empty());
+        st.ls(&link).avdtp_requests.insert(7, 0x0040);
+        proxy.note_inbound_signaling_locked(&mut st, &link, &response(0));
+        assert_eq!(st.ls_ref(&link).avdtp.as_ref().map(|a| a.signal_remote), Some(0x0050));
+    }
+
+    #[test]
+    fn pairing_secrets_are_never_logged() {
+        for opcode in [0x040B, 0x040D, 0x042E, 0x0430, 0x0445, 0x0C11, 0x2017, 0x2027] {
+            assert!(carries_key(opcode), "0x{opcode:04X}");
+        }
+        // Link control replies are hidden by default, even ones not listed by name.
+        assert!(carries_key(0x0434));
+        for opcode in [0x0405, 0x0406, 0x0428, 0x043D, 0x0C03, 0x2039] {
+            assert!(!carries_key(opcode), "0x{opcode:04X}");
+        }
+        assert!(event_carries_secret(&[0x3B, 10, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x40, 0xE2, 0x01, 0x00]));
+        assert!(event_carries_secret(&[0x18, 23]));
+        assert!(event_carries_secret(&[0x3E, 34, 0x09]));
+        assert!(!event_carries_secret(&[0x05, 4, 0, 1, 0, 0x16]));
+    }
+
+    #[test]
+    fn advertising_set_commands_are_not_logged() {
+        for opcode in [0x2035, 0x2036, 0x2037, 0x2039, 0x203C, 0x2008] {
+            assert!(is_advertising(opcode), "0x{opcode:04X}");
+        }
+        assert!(!is_advertising(0x2042));
+        assert!(!is_advertising(0x0C28));
+    }
+
+    #[test]
+    fn repeats_are_summed_up_in_one_line() {
+        let mut r = Repeats::default();
+        assert!(r.first("command 0x0C28"));
+        assert!(!r.first("command 0x0C28"));
+        assert!(!r.first("command 0x0C28"));
+        assert!(r.first("event 0x0D"));
+        assert!(!r.first("event 0x0D"));
+        assert!(r.first("event 0x14"));
+        assert_eq!(r.summary().as_deref(), Some("command 0x0C28 x2, event 0x0D x1"));
+        assert_eq!(r.summary(), None);
     }
 }
