@@ -1,0 +1,26 @@
+[package]
+name = "near-service"
+version = "2.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Near's Bluetooth service: runs the adapter for the AirPods control channel and the Near microphone."
+license = "GPL-3.0-only"
+
+[[bin]]
+name = "NearService"
+path = "src/main.rs"
+
+[dependencies]
+windows = { version = "0.62.2", features = [
+ "Win32_Foundation", "Win32_Devices_Usb", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties",
+ "Win32_Devices_Bluetooth", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl",
+ "Win32_System_Threading", "Win32_System_Services", "Win32_System_Pipes", "Win32_System_Registry",
+ "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_System_Environment", "Win32_System_SystemServices",
+ "Win32_System_Memory", "Win32_System_LibraryLoader", "Win32_System_Diagnostics_Debug", "Win32_System_TaskScheduler",
+ "Win32_System_Com", "Win32_System_Variant", "Win32_System_Ole", "Win32_System_Time",
+ "Win32_Security", "Win32_Security_Authorization", "Win32_Networking_WinSock", "Win32_Media",
+ "Win32_UI_WindowsAndMessaging",
+ "Win32_NetworkManagement_IpHelper", "Win32_System_SystemInformation",
+ "Win32_System_WindowsProgramming",
+ "Win32_Security_Cryptography",
+] }

@@ -1,0 +1,10 @@
+[package]
+name = "near-voice"
+version = "2.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Near's mic stages: noise suppression models and voice enhancement."
+license = "GPL-3.0-only"
+
+[dependencies]
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }

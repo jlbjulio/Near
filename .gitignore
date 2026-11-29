@@ -10,4 +10,7 @@ packaging/work/
 
 /target/
 /release/
+/ui/node_modules/
+# ui/build.mjs output, embedded in the exe by app/build.rs.
+/app/web/
 *.log

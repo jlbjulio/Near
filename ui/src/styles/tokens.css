@@ -1,0 +1,185 @@
+/* Near's palette (assets/banner.svg): sage paper, pine accent, green-black ink; dark mode is the same family at
+   night, with a mint accent. Pages sit on one flat sheet (--surface-card is that sheet: theme.ts checks the Windows
+   accent against it); tiles and flyouts are the only raised surfaces. Contrast checked to WCAG AA for every text and
+   control pair. */
+:root,
+[data-theme='light'] {
+  --bg-window: #f3f5ef;
+  --surface-card: #f3f5ef;
+  --surface-raised: #fbfcf8;
+  --surface-flyout: #fbfcf8;
+  --fill-control: #e3e9de;
+  --fill-control-hover: #d8e0d1;
+  --fill-control-pressed: #cdd7c6;
+  --fill-subtle-hover: #182c290b;
+  --fill-subtle-pressed: #182c2914;
+  --fill-sunken: #dfe5d9;
+  --separator: #d6ddd0;
+  --border-subtle: #d2dacb;
+  --border-strong: #6f7d76;
+  --text-primary: #182c29;
+  --text-secondary: #46584f;
+  --text-tertiary: #55665f;
+  --text-disabled: #9eaba5;
+  --accent: #236759;
+  --accent-hover: #2c7566;
+  --accent-pressed: #1c5449;
+  --accent-disabled: #a9c6bc;
+  --accent-tint: #23675914;
+  --on-accent: #ffffff;
+  --accent-text: #1f5e51;
+  --focus-ring: #236759;
+  --success: #3f8f3a;
+  --success-text: #2e6f2a;
+  --warning: #a86e00;
+  --warning-text: #7f5300;
+  --warning-subtle: #f4ebd3;
+  --danger: #c8372d;
+  --danger-text: #b3261e;
+  --on-danger: #ffffff;
+  --close-hover: #c42b1c;
+  --live: #c8501a;
+  --live-text: #9e3f0e;
+  --live-subtle: #f6e4d7;
+  --toast-bg: #182c29;
+  --toast-text: #eef2ea;
+  --toast-link: #8fd6c3;
+  --toast-icon: #ff8a80;
+  --art-body: #ffffff;
+  --art-shade: #d1d9ce;
+  --art-line: #aab6ad;
+  --art-tip: #c9d3c6;
+  --art-detail: #253d36;
+  --art-metal: #c3ccc4;
+  --shadow-raised: 0 1px 2px rgba(24, 44, 41, 0.06);
+  --shadow-thumb: 0 1px 2px rgba(24, 44, 41, 0.3);
+  --shadow-flyout:
+    0 12px 32px rgba(24, 44, 41, 0.16), 0 2px 6px rgba(24, 44, 41, 0.08);
+}
+[data-theme='dark'] {
+  --bg-window: #111917;
+  --surface-card: #111917;
+  --surface-raised: #182320;
+  --surface-flyout: #1b2622;
+  --fill-control: #22302b;
+  --fill-control-hover: #2a3934;
+  --fill-control-pressed: #1f2b27;
+  --fill-subtle-hover: #e9efe910;
+  --fill-subtle-pressed: #e9efe90a;
+  --fill-sunken: #25322e;
+  --separator: #24302c;
+  --border-subtle: #2b3833;
+  --border-strong: #7f8f88;
+  --text-primary: #e9efe9;
+  --text-secondary: #a9b8b1;
+  --text-tertiary: #95a59e;
+  --text-disabled: #56645f;
+  --accent: #6fc3ad;
+  --accent-hover: #86cfbc;
+  --accent-pressed: #5db29c;
+  --accent-disabled: #284840;
+  --accent-tint: #6fc3ad1c;
+  --on-accent: #0b2620;
+  --accent-text: #86d1bd;
+  --focus-ring: #86d1bd;
+  --success: #57c06a;
+  --success-text: #78d488;
+  --warning: #e0a33a;
+  --warning-text: #efbb62;
+  --warning-subtle: #362d1b;
+  --danger: #ff6b5e;
+  --danger-text: #ff8a80;
+  --live: #ff9150;
+  --live-text: #ffa76d;
+  --live-subtle: #3a271a;
+  --toast-bg: #e9efe9;
+  --toast-text: #111917;
+  --toast-link: #1f5e51;
+  --toast-icon: #b3261e;
+  --art-body: #e8eee8;
+  --art-shade: #bfcabf;
+  --art-line: #77867e;
+  --art-tip: #a5b2a8;
+  --art-detail: #1f2b27;
+  --art-metal: #98a59c;
+  --shadow-raised: none;
+  --shadow-thumb: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --shadow-flyout:
+    0 12px 32px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(233, 239, 233, 0.08);
+}
+:root {
+  --space-half: 2px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  /* The page gutter; rows bleed into it by --bleed so their hover tint has room. */
+  --gutter: 20px;
+  --bleed: 10px;
+  /* Shapes follow the mark: a rounded tile (9 on 32) for what you read or pick, pills for actions. */
+  --radius-xs: 5px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+  --titlebar-h: 44px;
+  --control-h-sm: 28px;
+  --control-h-md: 32px;
+  --control-h-lg: 40px;
+  --row-h: 52px;
+  --switch-w: 40px;
+  --switch-h: 24px;
+  --tile: 32px;
+  --icon-sm: 12px;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --focus-w: 2px;
+  --dur-fast: 100ms;
+  --dur-base: 180ms;
+  --dur-slow: 260ms;
+  --dur-spin: 800ms;
+  /* Milliseconds read by JS with parseFloat: unitless, since the CSS minifier turns 4000ms into 4s. */
+  --dur-toast: 4000;
+  --dur-popup-confirm: 2500;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --tracking-display: -0.025em;
+  --tracking-eyebrow: 0.08em;
+  --font-text:
+    'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI', system-ui,
+    sans-serif;
+  --font-display:
+    'Segoe UI Variable Display', 'Segoe UI Variable', 'Segoe UI', system-ui,
+    sans-serif;
+  --font-small:
+    'Segoe UI Variable Small', 'Segoe UI Variable', 'Segoe UI', system-ui,
+    sans-serif;
+}
+/* Near's mark and lowercase wordmark in the title bar. */
+.nm-mark {
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+.nm-tile {
+  fill: var(--accent);
+}
+.nm-bud {
+  fill: var(--on-accent);
+}
+.nm-wordmark {
+  font-family: var(--font-display);
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 600;
+  letter-spacing: var(--tracking-display);
+  text-transform: lowercase;
+  color: var(--text-primary);
+}
+::selection {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}

@@ -1,48 +1,51 @@
-## Near 1.0.13
+## Near 2.0.0
 
-A quiet AirPods companion for Windows, written in Rust.
+**Your AirPods, with their full controls, on Windows.**
 
-- The popup no longer appears out of nowhere while you wear your AirPods. A momentary hiccup reading Windows audio or Bluetooth devices used to look like a disconnect and reconnect.
-- The low battery alert now goes away after 4 seconds instead of 8.
-- Near connects your AirPods only when you take them into use near this PC, such as taking an earbud out of the case. It no longer pulls them back from your phone afterwards.
-- Someone else's AirPods of the same model across the room no longer trigger a connection.
-- When your PC plays through its own speakers, AirPods connected from Near now get the sound. SteelSeries Sonar and other mixers keep their routes, and calls stay off the low-quality hands-free mode.
-- Battery for other Bluetooth headphones is read without opening your mouse or keyboard.
-- Automatic popups stay out of the way while a full-screen game, video, or presentation is running.
-- Lighter in the background: Near wakes about 45% less often, reads media information only while the flyout is open, and ignores repeated identical battery readings.
-- Bluetooth scanning shares the radio more politely with Wi-Fi and other Bluetooth devices.
-- Dark mode: Near follows the Windows app theme and switches live, including the flyout, settings, dropdowns, and tray menu.
-- Battery bars always show the level; a small bolt marks charging instead of replacing the bar.
-- Levels at 20% or below turn orange when not charging.
-- Switching between the main view, Settings, and Devices no longer flickers.
-- Playback controls dim when nothing is playing, and the approximate mark sits quietly beside each number.
-- The case-opening popup now appears reliably; most openings were previously missed.
-- Hovering the tray icon shows left, right, and case battery again.
-- Cleaner tray icon and flyout corners, with no dark pixels at the edges.
-- Settings and Devices stay open when reached from an automatic popup.
-- Standard-battery headphones no longer wake other Bluetooth devices such as mice and keyboards.
-- Near no longer starts a connection while both earbuds are in the open case; it waits until one (left or right) comes out. AirPods may still reconnect on their own to the last device they used. AirPods Pro 3 keep the previous behavior until verified. Connect in the flyout still works anytime.
-- Longer AirPods battery life: Near no longer plays a continuous silent audio stream to connected headphones, so they can idle normally when nothing is playing.
-- Lower CPU use: Windows now filters Bluetooth broadcasts so Near only wakes for AirPods and Beats, not every nearby device.
-- Battery readings, ear detection, automatic pause, audio switching, and reconnection work as before.
+Near 2.0 is a new Near, rebuilt from the ground up. It talks to your AirPods the way an iPhone does, so the controls you are used to finally work on your PC, from a small window and the system tray.
 
-- Battery and charging indicators in a compact tray flyout.
-- A case-opening popup that fades away automatically.
-- Automatic reconnection when you take paired headphones out of the case nearby.
-- Disconnect / Connect in the flyout, with manual disconnection remembered across restarts.
-- Consistent battery observations across private BLE addresses no longer trigger a false “multiple AirPods” warning.
-- Battery messages wrap across two lines, with better spacing and display scaling.
-- Automatic pause and resume when supported ear sensors report a change.
-- Automatic switching to speakers when both earbuds report that they are removed.
-- Audio routing that respects SteelSeries Sonar and other virtual mixers, with disconnection fallback only for directly selected AirPods.
-- Playback controls, low battery alerts, and optional startup with Windows.
-- A movable flyout that opens or focuses when you click the tray icon.
-- Consistent Segoe UI Variable typography on Windows 11, vector playback controls, and a simple English interface.
+### Control
 
-Download **Near-1.0.13-windows-x64.zip**, extract it, and run **Near.exe**.
+- **Noise control:** Noise Cancellation, Transparency, Adaptive, and Off, from the tray, the window, or a hotkey.
+- **Stem controls:** choose what a press and a hold do, and set keyboard shortcuts for noise modes and more.
+- **Conversation Awareness:** your media gets quieter while you talk.
+- **Hearing Aid, Media Assist, and heart rate** on the AirPods that offer them.
 
-**Compatibility:** Windows 10 version 2004 or later / Windows 11, x64, with Bluetooth LE. First-time pairing uses Windows Bluetooth settings. AirPods battery broadcasts are approximate, in 10% steps; case readings update while the case broadcasts. Ear sensing varies by model and firmware. AirPods Pro 3 and AirPods Max detection is included; their ear sensing is not advertised as supported. Real-device testing across every model is still outstanding.
+### Listen
 
-Near runs locally. It has no account, subscription, telemetry, or custom driver.
+- **Exact battery** for left, right, and case, to the percent, with charging indicators and a tray percentage.
+- **A popup when you open the case** nearby, which fades away on its own and stays hidden during full-screen games, videos, and presentations.
+- **Automatic pause** when you take an earbud out, and resume when you put it back.
+- **Sound that follows you:** it moves to your AirPods when you put them in and back to your speakers when you take them out. SteelSeries Sonar and other mixers keep their routes.
+- **Low latency** for games and video, and a **mixer** that plays other inputs and outputs through your AirPods.
+- **Sound comes back on its own** when your AirPods reconnect silent after you walk out of range, or after you switch away from their mic.
 
-Battery is available in the flyout and system tray. Windows widgets and live tiles are not included in this release.
+### Talk
+
+- **Your AirPods as a clear mic** in any app, including through SteelSeries Sonar.
+- **Noise suppression modes** that keep your voice and drop the room. If a mode is too heavy for your PC, Near steps down to a lighter one by itself.
+
+### Everyday
+
+- **Connects for you** when you take an earbud out of the case near this PC, and never pulls your AirPods away from your phone afterwards.
+- **More than one pair?** Near follows the one Windows plays on.
+- **Low battery alerts**, also for Samsung Galaxy Buds and other Bluetooth headphones that report their battery.
+- **54 languages**, light or dark, with your Windows accent color if you like.
+- **Update notes:** Near tells you when a new version is out.
+
+### Install
+
+1. Install [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases), then restart your PC if its installer asks.
+2. Extract **Near-2.0.0-windows-x64.zip** to `C:\Program Files\Near`. The Near service runs from this folder, so keep it somewhere only administrators can change.
+3. Open a terminal as administrator in that folder and run `.\NearService.exe --install`.
+4. Pair your AirPods once in **Windows Bluetooth settings**, then run **Near.exe**.
+
+**Coming from Near 1.x?** The new Near keeps your settings and its Start with Windows entry, and closes the old one when it starts. You can delete the old Near.exe afterwards.
+
+**Updating later:** run `.\NearService.exe --stop` as administrator, quit Near, replace the files, and run `.\NearService.exe --install` again. **Removing Near:** run `.\NearService.exe --uninstall` as administrator and delete the folder; your Bluetooth adapter goes back to Windows' own driver.
+
+### Compatibility
+
+Windows 10 version 2004 or later, or Windows 11, x64, with a USB Bluetooth adapter (most built-in laptop Bluetooth is USB). Your other Bluetooth devices keep working as usual. Works with every AirPods, AirPods Pro, and AirPods Max model.
+
+Near is free and open source under the GPL-3.0 license. No account, subscription, or telemetry; the only thing it asks the internet is whether a new version is out.

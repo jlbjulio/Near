@@ -2,35 +2,46 @@
 
 # Near
 
-Your AirPods, right here on Windows. A small, free companion that lives in your system tray.
+Your AirPods, with their full controls, on Windows. A small, free companion that lives in your system tray.
 
-[**Download Near**](https://github.com/jlbjulio/Near/releases/latest) · [What's new](RELEASE.md) · [MIT license](LICENSE)
+[**Download Near**](https://github.com/jlbjulio/Near/releases/latest) · [What's new](RELEASE.md) · [GPL-3.0 license](LICENSE)
+
+<p align="center"><img src="assets/screenshot.png" alt="Near's window: AirPods 4 connected, battery for each earbud, and noise control set to Noise Cancellation" width="360"></p>
 
 ### What it does
 
-- **Battery at a glance.** Left, right, and case levels, with charging indicators and a tray percentage.
+- **Noise control.** Switch between Noise Cancellation, Transparency, Adaptive, and Off from the tray, the window, or a hotkey.
+- **Exact battery.** Left, right, and case levels to the percent, with charging indicators and a tray percentage.
 - **A popup when you open the case.** A clean battery view that fades away on its own.
-- **Connects for you.** Take an earbud out of the case and Near reconnects your paired AirPods. Choose Disconnect to keep them off until you connect again.
+- **Your AirPods as a clear mic.** Use them as a microphone in any app, with noise suppression that keeps your voice and drops the room.
+- **Sound that follows you.** Put your AirPods in and the sound moves to them; take them out and it goes back to your speakers. SteelSeries Sonar and other mixers keep their routes.
 - **Automatic pause.** Remove an earbud and your music pauses; put it back and it resumes.
-- **Audio that follows you.** Near switches to your speakers when you take your AirPods out, and leaves SteelSeries Sonar and other virtual mixers in charge of their own routes.
-- **Playback controls.** Play, pause, and skip without opening your music app.
-- **Low battery reminder.** A short, silent popup at 10%.
+- **Conversation Awareness.** Start talking and your media gets quieter; stop and it comes back.
+- **Your controls, your way.** Choose what the stem press and hold do, and set keyboard shortcuts for noise modes and more.
+- **Hearing Aid, Media Assist, and heart rate** on the AirPods that offer them.
+- **Low latency** for games and video.
+- **Mixer.** Play other inputs and outputs through your AirPods.
+- **Connects for you.** Take an earbud out of the case and Near connects your paired AirPods. With more than one pair, Near follows the one Windows plays on.
+- **Sound comes back on its own.** If your AirPods reconnect silent after you walk out of range, Near brings their audio back.
+- **Low battery reminder.** A short, silent popup, also for Samsung Galaxy Buds and other Bluetooth headphones that report their battery.
 - **Quiet while you play or watch.** No popups while a full-screen game, video, or presentation is open.
-- **Light or dark.** Follows your Windows theme.
+- **In your language.** 54 languages, light or dark, with your Windows accent color if you like.
 - **Ready at startup**, if you turn on Start with Windows.
 
 ### Get started
 
-1. Download Near, extract the ZIP, and run **Near.exe**.
-2. Pair your AirPods with this PC once in **Windows Bluetooth settings**.
-3. Click the Near icon beside the clock.
+1. Install [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases), then restart your PC if its installer asks.
+2. Download Near and extract the ZIP to `C:\Program Files\Near`.
+3. Open a terminal as administrator in that folder and run `.\NearService.exe --install`.
+4. Pair your AirPods with this PC once in **Windows Bluetooth settings**.
+5. Run **Near.exe** and click the Near icon beside the clock.
 
 ### Requirements
 
-Windows 10 (version 2004 or later) or Windows 11, x64, with Bluetooth LE. Works with AirPods, AirPods Pro, and AirPods Max, and recognizes some Beats, Galaxy Buds, and other headphones that report their battery. AirPods report battery in 10% steps, so Near shows approximate levels.
+Windows 10 (version 2004 or later) or Windows 11, x64, with a USB Bluetooth adapter (most built-in laptop Bluetooth is USB). Your other Bluetooth devices keep working as usual. Works with every AirPods, AirPods Pro, and AirPods Max model.
 
 ### Free and local
 
-Near is open source under the MIT license. No account, subscription, telemetry, or cloud service: everything stays on your PC. See [third-party notices](THIRD-PARTY-NOTICES.md) for library credits.
+Near is open source under the GPL-3.0 license. No account, subscription, or telemetry: everything stays on your PC, and the only thing Near asks the internet is whether a new version is out. See [third-party notices](THIRD-PARTY-NOTICES.md) for library credits.
 
 AirPods is a trademark of Apple Inc. Near is an independent project.
