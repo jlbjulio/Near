@@ -10,10 +10,10 @@ Este instalador va a:
 
 Tu privacidad
 
-Near no tiene cuenta, suscripción ni telemetría. Todo se queda en esta PC. Lo único que Near le pregunta a internet es si hay una versión nueva.
+Near no tiene cuenta, suscripción ni telemetría. Todo se queda en esta PC. Lo único que Near le pregunta a internet es si hay una versión nueva, y solo la descarga cuando eliges actualizar.
 
 Quitar Near
 
-Desinstala Near desde Configuración > Aplicaciones. Tu adaptador Bluetooth vuelve al controlador propio de Windows. usbip-win2 se queda instalado para otras apps; puedes quitarlo aparte.
+Desinstala Near desde Configuración > Aplicaciones. Tu adaptador Bluetooth vuelve al controlador propio de Windows, y tú eliges si conservar tu configuración de Near. usbip-win2 se queda instalado para otras apps; puedes quitarlo aparte.
 
 Near es software libre bajo la GNU GPL versión 3, que aparece en la página siguiente. Se ofrece sin garantía. AirPods es una marca de Apple Inc. Near es un proyecto independiente.

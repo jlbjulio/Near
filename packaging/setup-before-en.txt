@@ -10,10 +10,10 @@ This setup will:
 
 Your privacy
 
-Near has no account, subscription, or telemetry. Everything stays on this PC. The only thing Near asks the internet is whether a new version is out.
+Near has no account, subscription, or telemetry. Everything stays on this PC. The only thing Near asks the internet is whether a new version is out, and it downloads one only when you choose to update.
 
 Removing Near
 
-Uninstall Near from Settings > Apps. Your Bluetooth adapter goes back to Windows' own driver. usbip-win2 stays installed for other apps; you can remove it separately.
+Uninstall Near from Settings > Apps. Your Bluetooth adapter goes back to Windows' own driver, and you choose whether to keep your Near settings. usbip-win2 stays installed for other apps; you can remove it separately.
 
 Near is free software under the GNU GPL version 3, shown on the next page. It comes with no warranty. AirPods is a trademark of Apple Inc. Near is an independent project.
