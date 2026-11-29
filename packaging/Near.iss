@@ -146,10 +146,9 @@ var
   Code: Integer;
   Params: String;
 begin
-  if CurStep <> ssPostInstall then
-    Exit;
-  // The same check as the service's: usbip.exe in Program Files\USBip.
-  if not FileExists(ExpandConstant('{commonpf64}\USBip\usbip.exe')) then
+  // At ssInstall, not ssPostInstall: Setup asks NeedRestart before ssPostInstall. The same check as the service's:
+  // usbip.exe in Program Files\USBip. Its installer always asks for a restart (AlwaysRestart), reported as 3010.
+  if (CurStep = ssInstall) and not FileExists(ExpandConstant('{commonpf64}\USBip\usbip.exe')) then
   begin
     WizardForm.StatusLabel.Caption := CustomMessage('InstallingUsbip');
     ExtractTemporaryFile('{#UsbipName}');
@@ -158,6 +157,8 @@ begin
     else
       SuppressibleMsgBox(FmtMessage(CustomMessage('UsbipFailed'), [IntToStr(Code)]), mbError, MB_OK, IDOK);
   end;
+  if CurStep <> ssPostInstall then
+    Exit;
   WizardForm.StatusLabel.Caption := CustomMessage('StartingService');
   Params := '--install';
   // usbip-win2's drivers load after the restart; the service starts on its own then.
