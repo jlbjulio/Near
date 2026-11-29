@@ -179,9 +179,8 @@ impl Hotkeys {
     }
 
     fn register_all(&self) {
-        let mut id = FIRST_ID;
         let by_shortcut = self.actions_by_shortcut.borrow();
-        for (shortcut, actions) in by_shortcut.iter() {
+        for (id, (shortcut, actions)) in (FIRST_ID..).zip(by_shortcut.iter()) {
             let mut failure = HotkeyStatus::Ok;
             if *shortcut == POPUP_SHORTCUT {
                 failure = HotkeyStatus::Reserved;
@@ -190,9 +189,8 @@ impl Hotkeys {
             } else {
                 failure = HotkeyStatus::Taken;
             }
-            id += 1;
             if failure != HotkeyStatus::Ok {
-                log::info("hotkeys", &format!("vk 0x{:02X} mods {} not registered: {failure:?}", shortcut.vk, shortcut.mods));
+                log::info("hotkeys", format!("vk 0x{:02X} mods {} not registered: {failure:?}", shortcut.vk, shortcut.mods));
                 let mut status = self.status.borrow_mut();
                 for action in actions {
                     status.insert(action.clone(), failure);

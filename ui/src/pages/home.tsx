@@ -449,6 +449,7 @@ export const createHome = (ctx: Ctx): Page => {
             }
             if (store.update.status === 'downloading') {
               post({ type: 'cancelUpdate' });
+
               return;
             }
             post({ type: 'updateNow' });

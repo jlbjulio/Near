@@ -117,7 +117,7 @@ pub fn set_speed_throttling(allowed: bool) {
     if !ok {
         log::warn(
             "native",
-            &format!("power throttling {} not set: Win32 error {}", if allowed { "default" } else { "off" }, last_error()),
+            format!("power throttling {} not set: Win32 error {}", if allowed { "default" } else { "off" }, last_error()),
         );
     }
 }
@@ -138,7 +138,7 @@ pub fn set_performance_cores_only(on: bool) {
     if !ok {
         log::warn(
             "native",
-            &format!("performance cores {} not set: Win32 error {}", if on { "only" } else { "default" }, last_error()),
+            format!("performance cores {} not set: Win32 error {}", if on { "only" } else { "default" }, last_error()),
         );
     }
 }
@@ -148,7 +148,7 @@ pub fn set_performance_cores_only(on: bool) {
 pub fn make_audio_thread() {
     let mut task_index = 0u32;
     if unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task_index) }.is_err() {
-        log::warn("native", &format!("MMCSS Pro Audio not set: Win32 error {}", last_error()));
+        log::warn("native", format!("MMCSS Pro Audio not set: Win32 error {}", last_error()));
     }
     // ThreadPowerThrottling = 3; ControlMask EXECUTION_SPEED with StateMask 0 = never throttled (HighQoS).
     let state = PowerThrottlingState { version: 1, control_mask: 1, state_mask: 0 };
@@ -162,13 +162,13 @@ pub fn make_audio_thread() {
         .is_ok()
     };
     if !ok {
-        log::warn("native", &format!("thread power throttling not disabled: Win32 error {}", last_error()));
+        log::warn("native", format!("thread power throttling not disabled: Win32 error {}", last_error()));
     }
     let Some(ids) = performance_cpu_sets() else {
         return;
     };
     if !unsafe { SetThreadSelectedCpuSets(GetCurrentThread(), ids) }.as_bool() {
-        log::warn("native", &format!("thread CPU sets not set: Win32 error {}", last_error()));
+        log::warn("native", format!("thread CPU sets not set: Win32 error {}", last_error()));
     }
 }
 
@@ -185,7 +185,7 @@ fn read_performance_cpu_sets() -> Option<Vec<u32>> {
         GetSystemCpuSetInformation(Some(storage.as_mut_ptr().cast()), length, &mut length, None, None).as_bool()
     };
     if !ok {
-        log::warn("native", &format!("CPU sets not read: Win32 error {}", last_error()));
+        log::warn("native", format!("CPU sets not read: Win32 error {}", last_error()));
         return None;
     }
     let buffer = unsafe { std::slice::from_raw_parts(storage.as_ptr() as *const u8, length as usize) };

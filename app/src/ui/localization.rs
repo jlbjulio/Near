@@ -69,7 +69,7 @@ impl Localization {
                 }
                 Ok(None) => {}
                 // Skip a broken file; the others still work.
-                Err(e) => log::warn("ui", &format!("locale file skipped: {name}: {e}")),
+                Err(e) => log::warn("ui", format!("locale file skipped: {name}: {e}")),
             }
         }
         if files.is_empty() { None } else { Some(Localization { files }) }
@@ -95,7 +95,7 @@ impl Localization {
         match serde_json::from_slice::<LocaleLabels>(bytes) {
             Ok(file) => file.labels,
             Err(e) => {
-                log::warn("ui", &format!("locale labels skipped: {code}: {e}"));
+                log::warn("ui", format!("locale labels skipped: {code}: {e}"));
                 HashMap::new()
             }
         }
@@ -145,5 +145,39 @@ mod tests {
         assert!(english.labels.keys().all(|key| spanish.labels.contains_key(key)));
         assert_eq!(locales.resolve("xx-YY").code, "en-US");
         assert!(locales.resolve("ar").rtl);
+    }
+
+    // The `{name}` placeholders of a label, sorted and de-duplicated.
+    fn placeholders(text: &str) -> Vec<&str> {
+        let mut names: Vec<&str> = text
+            .split('{')
+            .skip(1)
+            .filter_map(|rest| rest.split_once('}').map(|(name, _)| name))
+            .filter(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    #[test]
+    fn every_locale_has_every_english_key_and_placeholder() {
+        let locales = Localization::load().expect("embedded locales");
+        let english = locales.labels("en-US");
+        assert!(!english.is_empty());
+        let mut problems = Vec::new();
+        for (code, _) in locales.files() {
+            let labels = locales.labels(code);
+            for (key, text) in &english {
+                match labels.get(key) {
+                    None => problems.push(format!("{code}: missing {key}")),
+                    Some(translated) if placeholders(translated) != placeholders(text) => {
+                        problems.push(format!("{code}: placeholders of {key}"))
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        assert!(problems.is_empty(), "{} locale problems:\n{}", problems.len(), problems.join("\n"));
     }
 }

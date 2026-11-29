@@ -52,6 +52,8 @@ struct Outcome {
 // Shows a group's pending item; the continuation gets the group's outcome.
 type Pending = Rc<dyn Fn(OsdItem)>;
 type Then = Box<dyn FnOnce(Outcome)>;
+// Ends a host setting change: success, else the failure text's key.
+type Finish = Box<dyn FnOnce(bool, &str)>;
 
 // One press: its groups still to run, the notification items so far and the sound of the first group.
 struct HotkeyRun {
@@ -396,10 +398,10 @@ impl TrayApp {
         }
         pending(pending_of(&done));
         let app = self.clone();
-        let finish: Box<dyn FnOnce(bool, &str)> = Box::new(move |ok, failure| {
+        let finish: Finish = Box::new(move |ok, failure| {
             then(if ok { Outcome { item: done, cue: Some(if on { Cue::On } else { Cue::Off }) } } else { fail(title, app.text(failure)) })
         });
-        let host_change = |change: HostChange, failure: &'static str, finish: Box<dyn FnOnce(bool, &str)>| {
+        let host_change = |change: HostChange, failure: &'static str, finish: Finish| {
             let app = self.clone();
             self.apply_host_settings_async(
                 address,

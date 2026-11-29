@@ -15,9 +15,10 @@ const WM_RUN: u32 = WM_APP + 0x3F0;
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 
 type Work = Box<dyn FnOnce() + Send>;
+type Timer = Rc<RefCell<dyn FnMut()>>;
 
 thread_local! {
-    static TIMERS: RefCell<HashMap<usize, Rc<RefCell<dyn FnMut()>>>> = RefCell::new(HashMap::new());
+    static TIMERS: RefCell<HashMap<usize, Timer>> = RefCell::new(HashMap::new());
     static NEXT_TIMER: RefCell<usize> = const { RefCell::new(1) };
 }
 

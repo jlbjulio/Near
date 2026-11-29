@@ -117,7 +117,7 @@ fn main() {
 
     log::info(
         "app",
-        &format!(
+        format!(
             "start Near {} on Windows {} args=[{}] pid={}",
             env!("CARGO_PKG_VERSION"),
             os_version(),
@@ -128,7 +128,7 @@ fn main() {
     // The Rust side of WinForms' UnhandledException/ThreadException handlers: log, flush, then the default (abort).
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        log::error("app", &format!("unhandled panic: {info}"), None);
+        log::error("app", format!("unhandled panic: {info}"), None);
         log::flush();
         default_hook(info);
     }));
@@ -148,14 +148,14 @@ fn main() {
         }
         return;
     };
-    log::info("app", &format!("locales loaded: {}", locales.files().map(|(code, _)| code).collect::<Vec<_>>().join(",")));
+    log::info("app", format!("locales loaded: {}", locales.files().map(|(code, _)| code).collect::<Vec<_>>().join(",")));
 
     // WebView2 needs the UI thread in a single-threaded apartment (WinForms' [STAThread] did this).
     if let Err(e) = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) }.ok() {
-        log::error("app", &format!("COM init failed: {e}"), None);
+        log::error("app", format!("COM init failed: {e}"), None);
     }
     if let Err(e) = ui_thread::init() {
-        log::error("app", &format!("UI thread init failed: {e}"), None);
+        log::error("app", format!("UI thread init failed: {e}"), None);
         log::flush();
         return;
     }

@@ -167,6 +167,9 @@ struct PendingDisconnect {
     done: Signal,
 }
 
+type SessionListener = dyn Fn(&Arc<AapSession>) + Send + Sync;
+type HandsFreeFailedListener = dyn Fn(u64, &HandsFreeError) + Send + Sync;
+
 pub struct ConnectionManager {
     me: Weak<ConnectionManager>,
     settings: Arc<SettingsStore>,
@@ -183,11 +186,11 @@ pub struct ConnectionManager {
     // Closed session still shown during an automatic re-attach after no initial report; set only under the gate.
     reattaching: Mutex<Option<Arc<AapSession>>>,
     pending_disconnect: Mutex<Option<PendingDisconnect>>,
-    attached: Event<dyn Fn(&Arc<AapSession>) + Send + Sync>,
-    detached: Event<dyn Fn(&Arc<AapSession>) + Send + Sync>,
+    attached: Event<SessionListener>,
+    detached: Event<SessionListener>,
     link_changed: Event<dyn Fn(u64, bool) + Send + Sync>,
     devices_changed: Event<dyn Fn() + Send + Sync>,
-    hands_free_failed: Event<dyn Fn(u64, &HandsFreeError) + Send + Sync>,
+    hands_free_failed: Event<HandsFreeFailedListener>,
     hands_free_changing: Event<dyn Fn(u64, bool) + Send + Sync>,
     hd_voice_changed: Event<dyn Fn(u64, bool) + Send + Sync>,
 }

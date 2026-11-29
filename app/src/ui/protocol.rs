@@ -335,7 +335,7 @@ impl MessageWriter {
     // Pod-saved settings to show: while checking, the remembered value for each one not reported yet (display only,
     // the session acts on DeviceState alone); afterwards only what the device reported.
     fn shown(s: &DeviceState) -> PodSettings {
-        if Self::is_checking(s) { s.get_pod_settings(&s.remembered_settings()) } else { s.get_pod_settings(&PodSettings::default()) }
+        if Self::is_checking(s) { s.get_pod_settings(s.remembered_settings()) } else { s.get_pod_settings(&PodSettings::default()) }
     }
 
     /// The "state" value: the attached session's DeviceState, or null.
@@ -417,9 +417,9 @@ impl MessageWriter {
         w.write_start_array(name);
         for option in options {
             w.write_start_object(None);
-            w.write_string("id", &option.id);
-            w.write_string("name", &option.name);
-            w.write_string("weight", &option.weight);
+            w.write_string("id", option.id);
+            w.write_string("name", option.name);
+            w.write_string("weight", option.weight);
             w.write_number("threads", option.threads);
             w.write_number("mmacs", option.mmacs);
             w.write_number("latencyMs", option.latency_ms);
@@ -533,8 +533,8 @@ impl MessageWriter {
         w.write_start_object(None);
         w.write_string("id", &mac::format(d.address));
         w.write_string("name", &d.name);
-        w.write_string("model", &model.name);
-        w.write_string("art", &model.art);
+        w.write_string("model", model.name);
+        w.write_string("art", model.art);
         Self::write_caps_of(w, d.capabilities, d.model_number.as_deref());
         w.write_string("conn", conn);
         w.write_boolean("hasKeys", d.has_keys);
@@ -595,7 +595,7 @@ impl MessageWriter {
         w.write_start_object(None);
         w.write_string("id", &mac::format(offer.address));
         w.write_string("name", &offer.name);
-        w.write_string("art", &offer.model.art);
+        w.write_string("art", offer.model.art);
         let b = &offer.batteries;
         Self::write_battery_set(w, "batteries", b.left, b.right, b.case, b.headphone);
         w.write_string("state", Self::camel(offer.state));

@@ -259,10 +259,13 @@ impl Shared {
     }
 }
 
+// Continues a UI-thread request with the result its worker sent back.
+type Pending = Box<dyn FnOnce(Box<dyn Any + Send>)>;
+
 thread_local! {
     // The one TrayApp, for UI-thread callbacks (posts, timers, window procedures) that cannot hold an Rc themselves.
-    static APP: RefCell<Weak<TrayApp>> = RefCell::new(Weak::new());
-    static PENDING: RefCell<HashMap<u64, Box<dyn FnOnce(Box<dyn Any + Send>)>>> = RefCell::new(HashMap::new());
+    static APP: RefCell<Weak<TrayApp>> = const { RefCell::new(Weak::new()) };
+    static PENDING: RefCell<HashMap<u64, Pending>> = RefCell::new(HashMap::new());
     static NEXT_PENDING: Cell<u64> = const { Cell::new(0) };
 }
 

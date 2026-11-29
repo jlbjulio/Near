@@ -21,6 +21,8 @@ pub const MIN_HEIGHT_DIP: i32 = 480;
 pub const MAX_HEIGHT_DIP: i32 = 960;
 const RESIZE_STRIP_DIP: i32 = 4;
 
+type Listener<T> = RefCell<Option<Rc<dyn Fn(T)>>>;
+
 /// The main window: no title bar or frame (the page draws its own), Windows 11 round corners and shadow by DWM,
 /// 400 DIPs wide, 480 to 960 DIPs tall, resizable vertically only from a thin strip at the top and bottom edge
 /// (the page covers everything else, so the strips are the only area that sees WM_NCHITTEST).
@@ -30,8 +32,8 @@ pub struct MainWindow {
     background: Cell<Color>,
     disposed: Cell<bool>,
     close_requested: RefCell<Option<Rc<dyn Fn()>>>,
-    height_changed: RefCell<Option<Rc<dyn Fn(f64)>>>,
-    minimized_changed: RefCell<Option<Rc<dyn Fn(bool)>>>,
+    height_changed: Listener<f64>,
+    minimized_changed: Listener<bool>,
     minimized: Cell<bool>,
     deactivated_at: Cell<Option<Instant>>,
 }

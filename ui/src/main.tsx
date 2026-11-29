@@ -280,7 +280,7 @@ const render = (): void => {
     store.announce = '';
     announcer(text);
   }
-  if (store.toasts.length) {
+  if (store.toasts.length > 0) {
     for (const { id, code, device } of store.toasts) {
       toast.show(id, code, device);
     }

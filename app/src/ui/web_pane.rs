@@ -21,12 +21,15 @@ mod embedded {
 
 const HOST_NAME: &str = "app.near";
 
+type MessageHandler = Box<dyn Fn(&Rc<WebPane>, PageMessage)>;
+type FailedHandler = Box<dyn Fn(&Rc<WebPane>, COREWEBVIEW2_PROCESS_FAILED_KIND)>;
+
 /// One WebView2 controller in a host window, showing a page of the embedded web UI through https://app.near/.
 /// Messages from the page arrive on the UI thread; `post` drops messages until the page has sent "ready".
 pub struct WebPane {
     this: Weak<WebPane>,
-    on_message: Box<dyn Fn(&Rc<WebPane>, PageMessage)>,
-    on_failed: Box<dyn Fn(&Rc<WebPane>, COREWEBVIEW2_PROCESS_FAILED_KIND)>,
+    on_message: MessageHandler,
+    on_failed: FailedHandler,
     controller: RefCell<Option<ICoreWebView2Controller>>,
     bounds: Cell<Rectangle>,
     visible: Cell<bool>,
@@ -35,10 +38,7 @@ pub struct WebPane {
 }
 
 impl WebPane {
-    pub fn new(
-        on_message: Box<dyn Fn(&Rc<WebPane>, PageMessage)>,
-        on_failed: Box<dyn Fn(&Rc<WebPane>, COREWEBVIEW2_PROCESS_FAILED_KIND)>,
-    ) -> Rc<WebPane> {
+    pub fn new(on_message: MessageHandler, on_failed: FailedHandler) -> Rc<WebPane> {
         Rc::new_cyclic(|this| WebPane {
             this: this.clone(),
             on_message,
@@ -219,7 +219,7 @@ impl WebPane {
                     }
                     log::warn(
                         "ui",
-                        &format!("WebView2 {page_name} process failed: {} {}", kind_name(kind), reason_name(reason)),
+                        format!("WebView2 {page_name} process failed: {} {}", kind_name(kind), reason_name(reason)),
                     );
                     if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
                         || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
@@ -244,7 +244,7 @@ impl WebPane {
         }
         if let Some(controller) = self.controller.borrow().as_ref() {
             if let Err(e) = unsafe { controller.CoreWebView2().and_then(|core| core.PostWebMessageAsJson(&HSTRING::from(json))) } {
-                log::warn("ui", &format!("page message not posted: {e}"));
+                log::warn("ui", format!("page message not posted: {e}"));
             }
         }
     }
@@ -330,7 +330,7 @@ impl WebPane {
             Ok(Some(message)) => message,
             Ok(None) => return,
             Err(e) => {
-                log::warn("ui", &format!("page message not parsed: {e}"));
+                log::warn("ui", format!("page message not parsed: {e}"));
                 return;
             }
         };
@@ -351,13 +351,13 @@ fn own_origin(uri: &str) -> bool {
 fn blocked(what: &str, uri: &str) {
     static LOGGED: AtomicBool = AtomicBool::new(false);
     if !LOGGED.swap(true, Ordering::Relaxed) {
-        log::warn("ui", &format!("{what} from outside https://{HOST_NAME}/ blocked: {uri}"));
+        log::warn("ui", format!("{what} from outside https://{HOST_NAME}/ blocked: {uri}"));
     }
 }
 
 // Not suspendable right now; it stays hidden, which is enough.
 fn not_suspended(e: &windows::core::Error) {
-    log::info("ui", &format!("page not suspended: {}", e.message()));
+    log::info("ui", format!("page not suspended: {}", e.message()));
 }
 
 /// Answers a request for https://app.near/<path> from the embedded assets (404 when there is none).

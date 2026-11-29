@@ -68,7 +68,7 @@ fn play_now(cue: Cue, generation: i32) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         if let Err(e) = try_play(cue, generation) {
-            log::warn("hotkeys", &format!("sound {cue:?} not played: {}", e.message()));
+            log::warn("hotkeys", format!("sound {cue:?} not played: {}", e.message()));
         }
         CoUninitialize();
     }
@@ -90,7 +90,7 @@ unsafe fn try_play(cue: Cue, generation: i32) -> windows::core::Result<()> {
             && std::ptr::read_unaligned((mix as *const u8).add(24) as *const GUID) == FLOAT_SUB_FORMAT);
     if !is_float || format.wBitsPerSample != 32 || channels < 1 {
         CoTaskMemFree(Some(mix as *const _));
-        log::warn("hotkeys", &format!("sound {cue:?} not played: output format tag 0x{tag:04X} is not 32-bit float"));
+        log::warn("hotkeys", format!("sound {cue:?} not played: output format tag 0x{tag:04X} is not 32-bit float"));
         return Ok(());
     }
     let stereo = samples(cue, rate);
