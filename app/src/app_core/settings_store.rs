@@ -476,6 +476,13 @@ impl SettingsStore {
         self.lock().pod_settings.get(&address).cloned().unwrap_or_default()
     }
 
+    /// Near attached or remembered this pair at some time (settings, model or proximity keys stored).
+    #[allow(dead_code)] // Used by ConnectionManager::is_airpods, which main.rs wires.
+    pub fn is_known(&self, address: u64) -> bool {
+        let data = self.lock();
+        data.devices.contains_key(&address) || data.models.contains_key(&address) || data.keys.contains_key(&address)
+    }
+
     pub fn has_keys(&self, address: u64) -> bool {
         self.lock().keys.contains_key(&address)
     }
@@ -521,9 +528,10 @@ impl SettingsStore {
         self.store(|d| &mut d.capabilities, address, capabilities)
     }
 
-    /// Records the install date of the pair's Windows entry. A new date whose old entry is gone means the pair was
-    /// re-paired: remembered capabilities and pod settings are cleared and true is returned. A new date whose old
-    /// entry still exists belongs to another radio and is only stored.
+    /// Records the oldest install date of the pair's Windows entries. Only a newer date whose stored entry is gone
+    /// means the pair was re-paired: remembered capabilities and pod settings are cleared and true is returned. An
+    /// older date (the native radio's entry seen again after a usbip one) is only stored, and a newer date while the
+    /// stored entry still exists (a new usbip radio devnode) changes nothing.
     pub(crate) fn set_pairing_date(
         &self,
         address: u64,
@@ -532,10 +540,10 @@ impl SettingsStore {
     ) -> io::Result<bool> {
         let mut data = self.lock();
         let stored = data.pairing_dates.get(&address).copied();
-        if stored == Some(date) {
+        if stored == Some(date) || stored.is_some_and(|s| s < date && entry_exists(s)) {
             return Ok(false);
         }
-        let repaired = stored.is_some_and(|s| !entry_exists(s));
+        let repaired = stored.is_some_and(|s| s < date);
         data.pairing_dates.insert(address, date);
         if repaired {
             data.capabilities.remove(&address);
@@ -552,7 +560,7 @@ impl SettingsStore {
                     format_date(date)
                 ),
                 Some(stored) => {
-                    format!("{mac}: entry on another radio, pairing date {} -> {}", format_date(stored), format_date(date))
+                    format!("{mac}: older entry on another radio, pairing date {} -> {}", format_date(stored), format_date(date))
                 }
                 None => format!("{mac}: pairing date {} stored", format_date(date)),
             },
@@ -714,7 +722,7 @@ impl SettingsStore {
         plain.fill(0);
         match protected {
             Some(bytes) => self.write_atomic(&self.keys_path, &bytes),
-            None => Ok(()),
+            None => Err(io::Error::other("the keys could not be encrypted (DPAPI)")),
         }
     }
 
@@ -736,8 +744,30 @@ impl SettingsStore {
             stream.write_all(data)?;
             stream.sync_all()?;
         }
-        fs::rename(&temp, path)
+        // An antivirus or backup tool may hold the target for a moment, as on load.
+        retry_locked(|| fs::rename(&temp, path), RENAME_RETRIES)
     }
+}
+
+// Waits before each retry of a write that hit a file held by another process.
+const RENAME_RETRIES: [u64; 3] = [50, 100, 200];
+
+// Runs `operation`, again after each delay (ms) while it fails because another process holds the file.
+fn retry_locked(mut operation: impl FnMut() -> io::Result<()>, delays: [u64; 3]) -> io::Result<()> {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    let mut result = operation();
+    for delay in delays {
+        match &result {
+            Err(e) if matches!(e.raw_os_error(), Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)) => {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+                result = operation();
+            }
+            _ => break,
+        }
+    }
+    result
 }
 
 // ---- settings.json reading ----
@@ -989,15 +1019,18 @@ fn read_mic_mode(value: &Value) -> JResult<MicMode> {
     MicConfig::try_parse_mode(text).ok_or_else(|| format!("Unknown micMode {}.", text.map_or(value.to_string(), String::from)))
 }
 
+// A missing value takes HostSettings::DEFAULT's, not the type's default (disableHandsFree is on by default).
 fn load_host(value: &Value) -> JResult<HostSettings> {
     let map = as_object(value, "HostSettings")?;
+    let defaults = HostSettings::DEFAULT;
+    let prop = |key: &str| map.get(key);
     Ok(HostSettings {
-        disable_hands_free: init_prop(map, "disableHandsFree", read_bool)?,
-        low_latency: init_prop(map, "lowLatency", read_bool)?,
-        low_latency_mic: init_prop(map, "lowLatencyMic", read_bool)?,
-        mic_mode: init_prop(map, "micMode", read_mic_mode)?,
-        duck_percent: init_prop(map, "duckPercent", read_i32)?,
-        hd_voice: init_prop(map, "hdVoice", read_bool)?,
+        disable_hands_free: prop("disableHandsFree").map(read_bool).transpose()?.unwrap_or(defaults.disable_hands_free),
+        low_latency: prop("lowLatency").map(read_bool).transpose()?.unwrap_or(defaults.low_latency),
+        low_latency_mic: prop("lowLatencyMic").map(read_bool).transpose()?.unwrap_or(defaults.low_latency_mic),
+        mic_mode: prop("micMode").map(read_mic_mode).transpose()?.unwrap_or(defaults.mic_mode),
+        duck_percent: prop("duckPercent").map(read_i32).transpose()?.unwrap_or(defaults.duck_percent),
+        hd_voice: prop("hdVoice").map(read_bool).transpose()?.unwrap_or(defaults.hd_voice),
     })
 }
 
@@ -1518,6 +1551,60 @@ mod tests {
         assert_eq!(loaded.speakers_id, None);
         let prefs = UiPrefs { speaker_switch: false, speakers_id: Some("id".into()), case_popup: false, ..UiPrefs::default() };
         assert_eq!(load_ui(&ui_to_json(&prefs)).unwrap(), prefs);
+    }
+
+    #[test]
+    fn missing_host_values_take_the_documented_defaults() {
+        assert_eq!(load_host(&json!({})).unwrap(), HostSettings::DEFAULT);
+        let loaded = load_host(&json!({"disableHandsFree": false, "duckPercent": 55})).unwrap();
+        assert!(!loaded.disable_hands_free);
+        assert_eq!(loaded.duck_percent, 55);
+    }
+
+    #[test]
+    fn a_write_blocked_by_another_process_is_retried() {
+        let mut calls = 0;
+        let held = |calls: &mut i32, until: i32| {
+            *calls += 1;
+            if *calls < until { Err(io::Error::from_raw_os_error(32)) } else { Ok(()) }
+        };
+        assert!(retry_locked(|| held(&mut calls, 3), [0; 3]).is_ok());
+        assert_eq!(calls, 3);
+        calls = 0;
+        assert!(retry_locked(|| held(&mut calls, 10), [0; 3]).is_err());
+        assert_eq!(calls, 4);
+        // Other errors fail at once.
+        calls = 0;
+        assert!(retry_locked(|| { calls += 1; Err(io::Error::from_raw_os_error(3)) }, [0; 3]).is_err());
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn only_a_newer_date_with_its_old_entry_gone_is_a_repair() {
+        let dir = std::env::temp_dir().join(format!("near-pairing-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = SettingsStore::with_directory(dir.clone());
+        let day = 864_000_000_000;
+        let (native, usbip, repaired) = (
+            native::from_file_time(133_590_060_000_000_000),
+            native::from_file_time(133_590_060_000_000_000 + day),
+            native::from_file_time(133_590_060_000_000_000 + 2 * day),
+        );
+        let address = 0x1C0E_C2D3_1CAB;
+        let remembered = || store.get_capabilities(address) != DeviceCapabilities::NONE;
+        store.set_capabilities(address, DeviceCapabilities::LISTENING_MODE).unwrap();
+        assert_eq!(store.set_pairing_date(address, usbip, |_| true).unwrap(), false);
+        // The native radio's older entry after a usbip one: stored, nothing cleared.
+        assert_eq!(store.set_pairing_date(address, native, |_| false).unwrap(), false);
+        assert!(remembered());
+        // A new usbip devnode while the native entry still exists: the stored date stays.
+        assert_eq!(store.set_pairing_date(address, usbip, |d| d == native).unwrap(), false);
+        assert_eq!(store.lock().pairing_dates.get(&address), Some(&native));
+        assert!(remembered());
+        // Removed in Settings (every entry gone) and paired again.
+        assert_eq!(store.set_pairing_date(address, repaired, |_| false).unwrap(), true);
+        assert!(!remembered());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

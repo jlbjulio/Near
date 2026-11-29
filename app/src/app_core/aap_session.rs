@@ -112,6 +112,8 @@ const HEART_RATE_ATTEMPTS: usize = 3;
 const HEART_RATE_PERIOD_US: u32 = 1_000_000;
 // How often waits check their cancel flags.
 const POLL: Duration = Duration::from_millis(20);
+// Writes in a row that time out before the channel counts as stuck.
+const STUCK_WRITES: u8 = 3;
 
 type Save = Box<dyn FnOnce() -> io::Result<()> + Send>;
 
@@ -149,6 +151,10 @@ pub struct AapSession {
     saves: Mutex<Saves>,
     // Set before life so the read loop ends with NoInitialReport.
     no_initial_report: AtomicBool,
+    // Writes in a row that timed out; at STUCK_WRITES the channel counts as stuck and the session ends as Failed
+    // (`stuck`, set before life), so the connection manager reopens it while the link is up.
+    write_timeouts: AtomicU8,
+    stuck: AtomicBool,
     // Heart rate ran in the session this one replaced (carry_over): started again once Ready.
     resume_heart_rate: AtomicBool,
     // Read loop: 0x58 mic audio packets are logged as one count at the end of the session.
@@ -227,6 +233,8 @@ impl AapSession {
             call_audio: AtomicBool::new(false),
             saves: Mutex::new(Saves { pending: Vec::new(), running: false, done: Completion::done(()) }),
             no_initial_report: AtomicBool::new(false),
+            write_timeouts: AtomicU8::new(0),
+            stuck: AtomicBool::new(false),
             resume_heart_rate: AtomicBool::new(false),
             audio: Mutex::new((0, Instant::now())),
             last_inbound: Mutex::new(HashMap::new()),
@@ -310,7 +318,7 @@ impl AapSession {
     /// Automatic re-attach, before `start`: shows the previous session's battery and ear state until this one reports
     /// its own, and restarts heart rate once Ready if it was on.
     pub fn carry_over(&self, previous: &AapSession) {
-        self.state.carry_over(previous.state.clone());
+        self.state.carry_over(&previous.state);
         self.resume_heart_rate.store(previous.state.heart_rate() != HeartRateStatus::Off, Ordering::SeqCst);
     }
 
@@ -348,15 +356,25 @@ impl AapSession {
             log::packet(true, message);
         }
         match self.stream.write_cancellable(message, WRITE_TIMEOUT, &|| ct.is_cancelled()) {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                self.write_timeouts.store(0, Ordering::SeqCst);
+                Ok(true)
+            }
             Err(e) if is_cancel(&e) => {
                 if ct.is_cancelled() {
                     return Err(SessionError::Cancelled);
                 }
-                log::warn(
-                    "aap",
-                    if self.closing() { "write cancelled: session closing" } else { "write timed out after 5 s" },
-                );
+                if self.closing() {
+                    log::warn("aap", "write cancelled: session closing");
+                } else if e.kind() == io::ErrorKind::TimedOut {
+                    let timeouts = self.write_timeouts.fetch_add(1, Ordering::SeqCst) + 1;
+                    log::warn("aap", format!("write timed out after 5 s ({timeouts} in a row)"));
+                    if timeouts >= STUCK_WRITES {
+                        log::warn("aap", "channel stuck: closing the session to reopen it");
+                        self.stuck.store(true, Ordering::SeqCst);
+                        self.cancel_life();
+                    }
+                }
                 Ok(false)
             }
             Err(e) => {
@@ -670,7 +688,9 @@ impl AapSession {
             let count = match self.stream.read(&mut buffer) {
                 Ok(count) => count,
                 Err(_) if self.closing() => {
-                    return if self.no_initial_report.load(Ordering::SeqCst) {
+                    return if self.stuck.load(Ordering::SeqCst) {
+                        SessionEnd::Failed
+                    } else if self.no_initial_report.load(Ordering::SeqCst) {
                         SessionEnd::NoInitialReport
                     } else {
                         SessionEnd::Closed

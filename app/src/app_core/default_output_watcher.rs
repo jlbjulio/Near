@@ -4,16 +4,21 @@
 //! pair keeps the current session; a pair the user disconnected is never attached
 //! (`ConnectionManager::follow_default_output_async`). Never pages. The IMMNotificationClient callback only flags the
 //! change and starts one worker thread, which waits `COALESCE_DELAY` (Windows raises one callback per role for each
-//! change) and then decides once. Create before `ConnectionManager::start`; dispose on exit (same thread).
+//! change) and then decides once. Endpoint changes, a new session and an audio service restart also run the lost-output
+//! heal. Create before `ConnectionManager::start`; dispose on exit (same thread).
 use crate::app_core::{
     audio_routes,
     connection_manager::{ConnectionManager, IdleReason},
     log, mac,
     native::{self, Agile},
+    service_status::watch_service_running,
 };
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use windows::{
@@ -35,10 +40,16 @@ const LOST_RECHECK: Duration = Duration::from_secs(3);
 const HEAL_INTERVAL: Duration = Duration::from_secs(60);
 // Windows connects a pair's stereo audio about a second after the link comes up.
 const STEREO_GRACE: Duration = Duration::from_secs(12);
+// A pair with no stereo output at all is checked again a few times first: Windows may still be creating it.
+const STEREO_RECHECKS: u32 = 3;
+const STEREO_RECHECK: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct State {
-    pending: bool,
+    // The default output changed: follow it.
+    follow: bool,
+    // Check the attached pair's output.
+    heal: bool,
     running: bool,
     disposed: bool,
 }
@@ -47,8 +58,10 @@ pub struct DefaultOutputWatcher {
     me: Weak<DefaultOutputWatcher>,
     connections: Arc<ConnectionManager>,
     lock: Mutex<State>,
-    // Set by the constructor; both used only on the creating thread.
+    // Replaced after an audio service restart. Both objects are agile.
     registration: Mutex<Option<(Agile<IMMDeviceEnumerator>, Agile<IMMNotificationClient>)>>,
+    // The audio service watch reported once (its first report is the service already running at start).
+    audio_service_seen: AtomicBool,
     last_heal: Mutex<Option<Instant>>,
     // Link changes per pair, so a stereo check only acts on the link-up that started it.
     link_changes: Mutex<HashMap<u64, u64>>,
@@ -61,6 +74,7 @@ impl DefaultOutputWatcher {
             connections: connections.clone(),
             lock: Mutex::new(State::default()),
             registration: Mutex::new(None),
+            audio_service_seen: AtomicBool::new(false),
             last_heal: Mutex::new(None),
             link_changes: Mutex::new(HashMap::new()),
         });
@@ -70,21 +84,52 @@ impl DefaultOutputWatcher {
                 watcher.on_link_changed(address, up);
             }
         });
-        let enumerator = match native::create_enumerator() {
-            Ok(enumerator) => enumerator,
-            Err(e) => {
-                log::warn("follow", format!("default output not followed: MMDeviceEnumerator error 0x{:08X}", e.code().0));
-                return watcher;
+        let owner = Arc::downgrade(&watcher);
+        connections.add_attached(move |_| {
+            if let Some(watcher) = owner.upgrade() {
+                watcher.request(false);
             }
-        };
-        let client: IMMNotificationClient = NotificationClient { owner: Arc::downgrade(&watcher) }.into();
-        if let Err(e) = unsafe { enumerator.RegisterEndpointNotificationCallback(&client) } {
-            log::warn("follow", format!("default output not followed: register error 0x{:08X}", e.code().0));
-            return watcher;
+        });
+        match watcher.register() {
+            Ok(()) => log::info("follow", "following the default output"),
+            Err(e) => log::warn("follow", format!("default output not followed: error 0x{:08X}", e.code().0)),
         }
-        *watcher.registration.lock().unwrap() = Some((Agile(enumerator), Agile(client)));
-        log::info("follow", "following the default output");
+        let owner = Arc::downgrade(&watcher);
+        watch_service_running("Audiosrv", move || {
+            if let Some(watcher) = owner.upgrade() {
+                watcher.on_audio_service_running();
+            }
+        });
         watcher
+    }
+
+    // Registers a new notification client and drops the previous one, if any.
+    fn register(&self) -> windows::core::Result<()> {
+        let enumerator = native::create_enumerator()?;
+        let client: IMMNotificationClient = NotificationClient { owner: self.me.clone() }.into();
+        let mut registration = self.registration.lock().unwrap();
+        // Dispose takes the registration after setting this, so a client registered here is always dropped.
+        if self.lock.lock().unwrap().disposed {
+            return Ok(());
+        }
+        unsafe { enumerator.RegisterEndpointNotificationCallback(&client)? };
+        if let Some((old_enumerator, old_client)) = registration.replace((Agile(enumerator), Agile(client))) {
+            let _ = unsafe { old_enumerator.0.UnregisterEndpointNotificationCallback(&old_client.0) };
+        }
+        Ok(())
+    }
+
+    // On the watch thread. A restarted audio service may not call the clients registered with the old one, and the
+    // pair's output may be the lost kind the heal repairs.
+    fn on_audio_service_running(&self) {
+        if !self.audio_service_seen.swap(true, Ordering::SeqCst) && self.registration.lock().unwrap().is_some() {
+            return;
+        }
+        log::info("follow", "audio service started: registering again");
+        if let Err(e) = native::ensure_mta().and_then(|_| self.register()) {
+            log::warn("follow", format!("default output not followed: error 0x{:08X}", e.code().0));
+        }
+        self.request(true);
     }
 
     pub fn dispose(&self) {
@@ -107,15 +152,20 @@ impl DefaultOutputWatcher {
 
     // On an audio service thread: flag and return at once.
     fn on_default_device_changed(&self, flow: EDataFlow, role: ERole) {
-        if flow != eRender || (role != eConsole && role != eMultimedia) {
-            return;
+        if flow == eRender && (role == eConsole || role == eMultimedia) {
+            self.request(true);
         }
+    }
+
+    // A heal always, and a follow when `follow`; returns at once.
+    fn request(&self, follow: bool) {
         {
             let mut state = self.lock.lock().unwrap();
             if state.disposed {
                 return;
             }
-            state.pending = true;
+            state.follow |= follow;
+            state.heal = true;
             if state.running {
                 return;
             }
@@ -137,8 +187,10 @@ impl DefaultOutputWatcher {
         std::thread::sleep(COALESCE_DELAY);
         // A panic in a pass ends the series; the check below still runs.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            while self.take_pending() {
-                self.follow();
+            while let Some(follow) = self.take_pending() {
+                if follow {
+                    self.follow();
+                }
                 self.heal();
             }
         }));
@@ -146,7 +198,7 @@ impl DefaultOutputWatcher {
         let again;
         {
             let mut state = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-            again = state.pending && !state.disposed;
+            again = (state.follow || state.heal) && !state.disposed;
             state.running = again;
         }
         if again {
@@ -154,13 +206,16 @@ impl DefaultOutputWatcher {
         }
     }
 
-    fn take_pending(&self) -> bool {
+    // Some(whether to follow too) when a pass is due.
+    fn take_pending(&self) -> Option<bool> {
         let mut state = self.lock.lock().unwrap();
-        if !state.pending || state.disposed {
-            return false;
+        if !(state.follow || state.heal) || state.disposed {
+            return None;
         }
-        state.pending = false;
-        true
+        let follow = state.follow;
+        state.follow = false;
+        state.heal = false;
+        Some(follow)
     }
 
     fn follow(&self) {
@@ -250,14 +305,29 @@ impl DefaultOutputWatcher {
     // silent until the next reconnect. Cycling its audio service in Windows opens the stereo audio again; once per
     // link-up, since the cycle keeps the link up.
     fn check_stereo(&self, address: u64, change: u64) {
-        if self.lock.lock().unwrap().disposed || self.link_changes.lock().unwrap().get(&address) != Some(&change) {
-            return;
-        }
-        // Attached to Near, not only linked: a pair kept by the phone over a link that stayed up is left alone.
-        let attached = self.connections.session().is_some_and(|s| s.address() == address)
-            && self.connections.get_devices().iter().any(|d| d.address == address && d.link_up && d.idle == IdleReason::None);
-        if !attached || audio_routes::stereo_output_connected(address) != Some(false) {
-            return;
+        let mut rechecks = 0;
+        loop {
+            if self.lock.lock().unwrap().disposed || self.link_changes.lock().unwrap().get(&address) != Some(&change) {
+                return;
+            }
+            // Attached to Near, not only linked: a pair kept by the phone over a link that stayed up is left alone.
+            let attached = self.connections.session().is_some_and(|s| s.address() == address)
+                && self.connections.get_devices().iter().any(|d| d.address == address && d.link_up && d.idle == IdleReason::None);
+            if !attached {
+                return;
+            }
+            match audio_routes::stereo_output_connected(address) {
+                Some(true) => return,
+                Some(false) => break,
+                None if rechecks < STEREO_RECHECKS => {
+                    rechecks += 1;
+                    std::thread::sleep(STEREO_RECHECK);
+                }
+                // No output at all is as silent as a disconnected one, unless the user turned the pair's stereo
+                // service off (its entry is then gone), which a reconnect would undo.
+                None if native::has_present_service_entry(address, &native::A2DP_SINK) => break,
+                None => return,
+            }
         }
         log::warn("follow", format!("{}: linked but Windows has no stereo audio for it; reconnecting it", mac::format(address)));
         match native::reconnect_a2dp(address) {
@@ -327,11 +397,18 @@ struct NotificationClient {
 }
 
 impl IMMNotificationClient_Impl for NotificationClient_Impl {
+    // Any endpoint: the heal itself looks only at the attached pair's.
     fn OnDeviceStateChanged(&self, _device_id: &PCWSTR, _new_state: DEVICE_STATE) -> windows::core::Result<()> {
+        if let Some(owner) = self.owner.upgrade() {
+            owner.request(false);
+        }
         Ok(())
     }
 
     fn OnDeviceAdded(&self, _device_id: &PCWSTR) -> windows::core::Result<()> {
+        if let Some(owner) = self.owner.upgrade() {
+            owner.request(false);
+        }
         Ok(())
     }
 

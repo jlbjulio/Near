@@ -4,10 +4,10 @@ use std::sync::{Arc, Mutex};
 use windows::{
     Devices::Bluetooth::{
         Advertisement::{
-            BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementWatcher, BluetoothLEManufacturerData,
-            BluetoothLEScanningMode,
+            BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementWatcher,
+            BluetoothLEAdvertisementWatcherStoppedEventArgs, BluetoothLEManufacturerData, BluetoothLEScanningMode,
         },
-        BluetoothAddressType,
+        BluetoothAddressType, BluetoothError,
     },
     Foundation::TypedEventHandler,
     Storage::Streams::{DataReader, DataWriter},
@@ -24,18 +24,25 @@ const PROXIMITY_PAIRING: u8 = 0x07;
 /// `wpn_ble_stop`.
 pub type AdvertCallback = Arc<dyn Fn(u64, u8, i16, &[u8]) + Send + Sync>;
 
+/// Called when the watcher stopped on its own (radio off, stack reset), with its `BluetoothError`; never after
+/// `wpn_ble_stop` returns. Must not call `wpn_ble_start` or `wpn_ble_stop` itself.
+pub type StoppedCallback = Arc<dyn Fn(i32) + Send + Sync>;
+
 struct Scan {
     watcher: BluetoothLEAdvertisementWatcher,
     received: i64,
+    stopped: i64,
 }
 
 // Serializes wpn_ble_start / wpn_ble_stop.
 static STATE: Mutex<Option<Scan>> = Mutex::new(None);
 // Held while the callback runs, so stop can wait for it.
 static CALLBACK: Mutex<Option<AdvertCallback>> = Mutex::new(None);
+static STOPPED: Mutex<Option<StoppedCallback>> = Mutex::new(None);
 
-fn set_callback(callback: Option<AdvertCallback>) {
+fn set_callback(callback: Option<AdvertCallback>, stopped: Option<StoppedCallback>) {
     *CALLBACK.lock().unwrap_or_else(|e| e.into_inner()) = callback;
+    *STOPPED.lock().unwrap_or_else(|e| e.into_inner()) = stopped;
 }
 
 fn on_received(args: &BluetoothLEAdvertisementReceivedEventArgs) -> windows::core::Result<()> {
@@ -64,8 +71,8 @@ fn on_received(args: &BluetoothLEAdvertisementReceivedEventArgs) -> windows::cor
 }
 
 /// Starts a PASSIVE BLE scan (never sends scan requests). Returns an HRESULT (S_OK, or a failure e.g. no BLE radio).
-/// Calling while started returns S_FALSE and keeps the first callback.
-pub fn wpn_ble_start(callback: AdvertCallback) -> i32 {
+/// Calling while started returns S_FALSE and keeps the first callbacks.
+pub fn wpn_ble_start(callback: AdvertCallback, stopped: StoppedCallback) -> i32 {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if state.is_some() {
         return S_FALSE.0;
@@ -80,7 +87,7 @@ pub fn wpn_ble_start(callback: AdvertCallback) -> i32 {
         filter.SetCompanyId(APPLE_COMPANY_ID)?;
         filter.SetData(&prefix.DetachBuffer()?)?;
         watcher.AdvertisementFilter()?.Advertisement()?.ManufacturerData()?.Append(&filter)?;
-        set_callback(Some(callback.clone()));
+        set_callback(Some(callback.clone()), Some(stopped.clone()));
         let received = watcher.Received(&TypedEventHandler::new(
             |_: Ref<BluetoothLEAdvertisementWatcher>, args: Ref<BluetoothLEAdvertisementReceivedEventArgs>| match args
                 .as_ref()
@@ -89,8 +96,18 @@ pub fn wpn_ble_start(callback: AdvertCallback) -> i32 {
                 None => Ok(()),
             },
         ))?;
+        let stopped = watcher.Stopped(&TypedEventHandler::new(
+            |_: Ref<BluetoothLEAdvertisementWatcher>, args: Ref<BluetoothLEAdvertisementWatcherStoppedEventArgs>| {
+                let error = args.as_ref().map_or(Ok(BluetoothError::OtherError), |a| a.Error())?;
+                let stopped = STOPPED.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(stopped) = stopped.as_ref() {
+                    stopped(error.0);
+                }
+                Ok(())
+            },
+        ))?;
         watcher.Start()?;
-        Ok(Scan { watcher, received })
+        Ok(Scan { watcher, received, stopped })
     };
     match start() {
         Ok(scan) => {
@@ -98,7 +115,7 @@ pub fn wpn_ble_start(callback: AdvertCallback) -> i32 {
             0
         }
         Err(e) => {
-            set_callback(None);
+            set_callback(None, None);
             e.code().0
         }
     }
@@ -110,9 +127,10 @@ pub fn wpn_ble_stop() {
     if let Some(scan) = state.take() {
         // Stop on an aborted watcher (radio off) may fail; the callback is cleared below regardless.
         let _ = scan.watcher.RemoveReceived(scan.received);
+        let _ = scan.watcher.RemoveStopped(scan.stopped);
         let _ = scan.watcher.Stop();
         // Waits for an in-flight callback; any later event sees no callback.
-        set_callback(None);
+        set_callback(None, None);
     }
 }
 

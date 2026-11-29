@@ -68,6 +68,8 @@ const FILE_FLAG_OVERLAPPED: u32 = 0x40000000 | 0x00100000 /* SECURITY_SQOS_PRESE
 const BUSY_WAIT_MS: u32 = 2000;
 // The service replies within 10 s; this only guards against a stuck service.
 const AAP_REPLY_TIMEOUT: Duration = Duration::from_secs(15);
+// The service reads the hello at once; a service that stops reading must not hold the attach.
+const AAP_HELLO_TIMEOUT: Duration = Duration::from_secs(2);
 // How often a pending operation checks a caller's cancel flag.
 const CANCEL_POLL_MS: u32 = 20;
 
@@ -133,7 +135,18 @@ impl NamedPipeClientStream {
             return Err(aborted());
         }
         let handle = HANDLE(*guard as *mut _);
-        let event = OwnedHandle(unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.map_err(to_io)?);
+        // One completion event per thread, reused: each thread runs one operation at a time, and ReadFile and
+        // WriteFile reset it when they start.
+        let event = IO_EVENT.with(|event| match event.get() {
+            Some(event) => Ok(event.0),
+            None => {
+                let created = OwnedHandle(unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.map_err(to_io)?);
+                let handle = created.0;
+                let _ = event.set(created);
+                Ok::<_, io::Error>(handle)
+            }
+        })?;
+        let event = BorrowedEvent(event);
         let mut ov = OVERLAPPED { hEvent: event.0, ..Default::default() };
         let reading = matches!(op, Op::Read(_));
         let started = unsafe {
@@ -209,6 +222,13 @@ enum Op<'a> {
     Read(&'a mut [u8]),
     Write(&'a [u8]),
 }
+
+thread_local! {
+    static IO_EVENT: std::cell::OnceCell<OwnedHandle> = const { std::cell::OnceCell::new() };
+}
+
+#[derive(Clone, Copy)]
+struct BorrowedEvent(HANDLE);
 
 struct OwnedHandle(HANDLE);
 
@@ -305,7 +325,8 @@ pub fn open_aap(address: u64) -> (Option<Arc<NamedPipeClientStream>>, i32) {
     hello[1] = b'P';
     hello[2..].copy_from_slice(&address.to_le_bytes());
     let mut reply = [0u8; 16];
-    let error = match pipe.write(&hello).and_then(|_| pipe.read_timeout(&mut reply, AAP_REPLY_TIMEOUT)) {
+    let sent = pipe.io(Op::Write(&hello), Some(AAP_HELLO_TIMEOUT), None);
+    let error = match sent.and_then(|_| pipe.read_timeout(&mut reply, AAP_REPLY_TIMEOUT)) {
         Ok(0) => ERROR_BROKEN_PIPE_CODE,
         Ok(5) if reply[0] == AAP_OPEN_REPLY => i32::from_le_bytes([reply[1], reply[2], reply[3], reply[4]]),
         Ok(_) => ERROR_INVALID_DATA,
