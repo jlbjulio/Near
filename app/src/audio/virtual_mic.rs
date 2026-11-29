@@ -13,6 +13,8 @@ use std::{
 
 const MAX_PCM_BYTES: usize = 65536;
 const MAX_BACKOFF_SHIFT: u32 = 6; // 1 s -> 64 s
+// Five 10 ms frames: longer and the block is late anyway; the service's jitter buffer conceals the gap.
+const PCM_WRITE_TIMEOUT: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CaptureState {
@@ -29,6 +31,8 @@ struct Inner {
     state: Option<CaptureState>,
     failures: u32,
     pcm_message: Vec<u8>,
+    // PCM blocks dropped by a write timeout since the last one that went through.
+    dropped: u32,
 }
 
 pub struct VirtualMic {
@@ -78,6 +82,7 @@ impl VirtualMic {
                     state: None,
                     failures: 0,
                     pcm_message: vec![0; 1 + 8 + MAX_PCM_BYTES],
+                    dropped: 0,
                 }),
                 reopen: ThreadTimer::new(move || {
                     if let Some(mic) = owner.upgrade() {
@@ -121,20 +126,52 @@ impl VirtualMic {
     }
 
     /// Writes mono 48 kHz s16 PCM, its first sample at `position` on the AirPods' clock (48 kHz samples), as messages
-    /// of at most 65536 PCM bytes. Dropped while the pipe is closed.
+    /// of at most 65536 PCM bytes. Dropped while the pipe is closed, and a block the service does not take within
+    /// PCM_WRITE_TIMEOUT is dropped (the mic thread must not wait on it). Called by the mic thread only.
     pub fn write(&self, pcm: &[i16], position: i64) {
-        let mut inner = self.lock();
-        let Some(pipe) = inner.pipe.clone() else {
-            return;
+        // The write runs without the lock, so a stuck service never blocks the capture-state reader or a reopen.
+        let (pipe, mut message) = {
+            let mut inner = self.lock();
+            let Some(pipe) = inner.pipe.clone() else {
+                return;
+            };
+            (pipe, std::mem::take(&mut inner.pcm_message))
         };
-        let mut message = std::mem::take(&mut inner.pcm_message);
+        message.resize(1 + 8 + MAX_PCM_BYTES, 0);
+        let mut failed = None;
+        let mut timed_out = false;
         for (i, chunk) in pcm.chunks(MAX_PCM_BYTES / 2).enumerate() {
             let length = pcm_message(&mut message, chunk, position + (i * MAX_PCM_BYTES / 2) as i64);
-            if !self.send_locked(&mut inner, &pipe, &message[..length], "PCM") {
-                break;
+            match pipe.write_cancellable(&message[..length], PCM_WRITE_TIMEOUT, &|| false) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                    timed_out = true;
+                    break;
+                }
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
             }
         }
+        let mut inner = self.lock();
         inner.pcm_message = message;
+        if timed_out {
+            if inner.dropped == 0 {
+                log::warn("vmic", format!("PCM write took over {} ms; dropping blocks", PCM_WRITE_TIMEOUT.as_millis()));
+            }
+            inner.dropped += 1;
+        } else if inner.dropped > 0 && failed.is_none() {
+            log::info("vmic", format!("PCM writes flow again, {} blocks dropped", inner.dropped));
+            inner.dropped = 0;
+        }
+        if let Some(e) = failed {
+            // Only the pipe still open is closed; a reopen may have replaced it meanwhile.
+            if inner.pipe.as_ref().is_some_and(|p| Arc::ptr_eq(p, &pipe)) {
+                log::warn("vmic", format!("PCM write failed: 0x{:08X} {e}; closing", service_pipes::hresult(&e)));
+                self.close_locked(&mut inner);
+            }
+        }
     }
 
     // Worker or reopen timer, one at a time: a reopen is scheduled only while the pipe is closed.

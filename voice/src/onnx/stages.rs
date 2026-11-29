@@ -1,4 +1,4 @@
-//! The ONNX model stages: 16 kHz spectrum models on the low band, DPDFNet, FastEnhancer and NSNet2.
+//! The ONNX model stages: 16 kHz spectrum models on the low band, DPDFNet and FastEnhancer.
 //! A failed model run stops the stage: the frame passes through unchanged and `failure` reports why.
 
 use super::band_split::{BLOCK, BandSplit16k, HighBand};
@@ -158,7 +158,6 @@ impl FastEnhancerStage {
     pub const B48K_FILE: &str = "fastenhancer48k_b.onnx";
     pub const S48K_FILE: &str = "fastenhancer48k_s.onnx";
     pub const M48K_FILE: &str = "fastenhancer48k_m.onnx";
-    pub const L48K_FILE: &str = "fastenhancer48k_l.onnx";
 
     pub fn new(file_name: &str) -> Result<Self, String> {
         let model = OnnxModel::new(file_name, 1)?;
@@ -185,70 +184,6 @@ impl MicStage for FastEnhancerStage {
                 return;
             }
             self.fifo.push_block(self.model.output());
-        }
-        self.fifo.pop_output(frame);
-    }
-
-    fn failure(&self) -> Option<&str> {
-        self.failure.as_deref()
-    }
-}
-
-const NSNET2_FILE: &str = "nsnet2_48k.onnx";
-const MIN_GAIN: f32 = 1e-4;
-const MIN_POWER: f32 = 1e-12;
-
-/// Microsoft NSNet2 (DNS Challenge baseline; weights CC-BY-4.0, code MIT), GRU gain mask on log-power spectra,
-/// streamed frame by frame (its GRU states exposed as graph inputs / outputs). 48 kHz model: 960-sample sqrt-Hann
-/// window zero-padded to 1024, hop 512 through a `FrameFifo` (delay 448 + 480 = 928 samples). Gains are floored at
-/// -80 dB as upstream. No allocation per frame; one caller at a time.
-pub struct NsNet2Stage {
-    model: OnnxModel,
-    stft: Stft,
-    fifo: FrameFifo,
-    block: Vec<f32>,
-    spectrum: Vec<f32>,
-    failure: Option<String>,
-}
-
-impl NsNet2Stage {
-    pub fn new() -> Result<Self, String> {
-        let mut model = OnnxModel::new(NSNET2_FILE, 1)?;
-        let stft = Stft::new(1024, 512, StftWindow::SqrtHann, 960);
-        let bins = stft.bins();
-        if model.input().len() != bins || model.output().len() != bins {
-            return Err(format!("{NSNET2_FILE}: gain tensors are not {bins} bins."));
-        }
-        let block = vec![0.0; stft.hop()];
-        let spectrum = vec![0.0; 2 * bins];
-        let fifo = FrameFifo::new(FRAME_SIZE, stft.hop());
-        Ok(Self { model, stft, fifo, block, spectrum, failure: None })
-    }
-}
-
-impl MicStage for NsNet2Stage {
-    fn process(&mut self, frame: &mut [f32]) {
-        if self.failure.is_some() {
-            return;
-        }
-        self.fifo.push_input(frame);
-        while self.fifo.pop_block(&mut self.block) {
-            self.stft.analyze(&self.block, &mut self.spectrum);
-            for (k, feature) in self.model.input().iter_mut().enumerate() {
-                let (re, im) = (self.spectrum[2 * k], self.spectrum[2 * k + 1]);
-                *feature = (re * re + im * im).max(MIN_POWER).log10();
-            }
-            if let Err(e) = self.model.run() {
-                self.failure = Some(e);
-                return;
-            }
-            for (k, &gain) in self.model.output().iter().enumerate() {
-                let g = gain.max(MIN_GAIN);
-                self.spectrum[2 * k] *= g;
-                self.spectrum[2 * k + 1] *= g;
-            }
-            self.stft.synthesize(&self.spectrum, &mut self.block);
-            self.fifo.push_block(&self.block);
         }
         self.fifo.pop_output(frame);
     }

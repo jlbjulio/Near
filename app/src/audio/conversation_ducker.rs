@@ -6,7 +6,8 @@
 //! send 8/9, so no new level for 2 s after a 3..7 step also restores; 1/2 cancel that wait. duck_percent is read on
 //! every change, so moving its slider during an episode re-sets the current level at once. Every change after the
 //! first, and the restore, happen only while the volume is still the one Near set; a volume the user changed ends the
-//! episode and is kept. No episode starts while an app captures from the virtual mic, and one running when capture
+//! episode and is kept. No episode starts while the AirPods are not the default output (directly or through Sonar) or
+//! while an app captures from the virtual mic, and one running when capture
 //! starts is restored. Also restores when the feature is turned off, the session detaches and on `dispose`. Create
 //! before `ConnectionManager::start`.
 use crate::{
@@ -291,6 +292,18 @@ impl ConversationDucker {
         }
         if !self.active.load(Ordering::SeqCst) {
             if level > LOWEST_LEVEL {
+                return;
+            }
+            // The AirPods heard someone; the speakers (or another headset) playing the default output must not drop.
+            let output = audio_routes::is_default_output(session.address());
+            if output != 1 {
+                log::info(
+                    "ducker",
+                    format!(
+                        "duck skipped: AirPods are not the default output{}",
+                        if output < 0 { format!(" (error 0x{output:08X})") } else { String::new() }
+                    ),
+                );
                 return;
             }
             if !try_open_endpoint(episode) {

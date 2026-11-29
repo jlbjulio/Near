@@ -7,6 +7,7 @@
 //! Windows plays to the pair (`VoiceEncoder`), as the AirPods play no A2DP meanwhile.
 use super::{
     ffmpeg::FfmpegDecoder,
+    hands_free_watch::HandsFreeWatch,
     mic_catalog::{self, MicOption},
     virtual_mic::{CaptureState, VirtualMic},
     voice_decoder::{self, VoiceDecoder},
@@ -49,8 +50,11 @@ const NO_AUDIO_GIVE_UP_MS: i64 = 5000;
 // does; nothing decoded within the 0x58 stream's whole no-audio budget is a problem.
 const VOICE_NO_AUDIO_MS: i64 = START_TRIES as i64 * FIRST_AUDIO_MS + NO_AUDIO_GIVE_UP_MS;
 // Hands-Free mic check interval while the mic streams. The AirPods drop the link when Hands-Free starts while their mic
-// streams here, and they report Hands-Free call audio only after that.
-const HANDS_FREE_POLL_MS: u64 = 50;
+// streams here, and they report Hands-Free call audio only after that, so an app opening the Hands-Free mic must be
+// seen at once: audio session notifications (HandsFreeWatch) run the check then; the slow poll only covers an endpoint
+// that appeared after the watch started. Without the watch (it failed) the check polls fast.
+const HANDS_FREE_POLL_MS: u64 = 2000;
+const HANDS_FREE_FAST_POLL_MS: u64 = 50;
 const MIC_NAME_WAIT_MS: u64 = 5000;
 // No START for this long after Hands-Free is enabled or starts being used: Windows lets it go and takes it again within
 // that time, and a START in between makes the AirPods drop the link.
@@ -64,6 +68,9 @@ const MAKE_UP_GAIN: f32 = 4.0;
 // Audio queued longer than this is dropped, oldest first, so a stall does not add lasting delay.
 const MAX_BACKLOG_MS: i64 = 200;
 const FRAME_BUDGET: Duration = Duration::from_millis((FRAME * 1000 / 48_000) as u64);
+// The STOP waits this long after the last listener stopped: apps close and reopen the mic within 0.15-0.5 s (a call
+// app switching devices), and a STOP/START pair costs 0.4-2 s of mic and an A2DP reconnect.
+const STOP_HOLD_MS: i64 = 1500;
 // How long the mic must stay off after a STOP before the pair's stereo audio is reconnected.
 const AUDIO_RECONNECT_DELAY: Duration = Duration::from_secs(3);
 // Timing checks (one a second) in a row with most frames over budget before the mode model is reported too slow for
@@ -89,7 +96,7 @@ pub enum MicStatus {
     /// The AirPods reported their mic on after a START, or audio was decoded; silence stays Live, as the AirPods send
     /// nothing while it is quiet.
     Live,
-    /// The virtual mic is unavailable, the decoder failed to load, a START write failed or no audio came.
+    /// While capturing: the decoder failed to load, a START write failed or no audio came.
     Problem,
     /// The attached pair has no stereo mic stream: its mic works only through Hands-Free.
     Unsupported,
@@ -162,6 +169,8 @@ struct Shared {
     // The service reported that no codec worked for the voice link since the last start.
     voice_failed: bool,
     start_sent: bool,
+    // Nobody listens any more: `timer` sends the STOP after STOP_HOLD_MS unless the stream is wanted again first.
+    stop_pending: bool,
     // The AirPods reported their mic on after a START, or audio was decoded, in this session.
     started: bool,
     // The latest START write failed.
@@ -196,6 +205,8 @@ struct Shared {
     native_failed: bool,
     voice_native_failed: bool,
     slots: [SlotRequest; 2],
+    // The stages were requested in this session (first capture, or attach with low mic latency); kept until detach.
+    stages_wanted: bool,
     // STOPs sent so far: only the latest one's audio reconnect runs.
     stops: u64,
 }
@@ -266,6 +277,9 @@ pub struct MicPipeline {
     lock: Mutex<Shared>,
     timer: ThreadTimer,
     hands_free_poll: ThreadTimer,
+    // The pair whose Hands-Free mic sessions wake `hands_free_poll`, and their watch (empty when the pair has no capture
+    // endpoint yet); set and replaced on the poll's thread, dropped on a worker.
+    hands_free_watch: Mutex<Option<(u64, HandsFreeWatch)>>,
     // Falls back to the Windows name when the AirPods have not reported their own name soon after attach.
     mic_name_fallback: ThreadTimer,
     // Packets from the read loop to the mic thread.
@@ -355,6 +369,7 @@ impl MicPipeline {
                     hd_voice: false,
                     voice_failed: false,
                     start_sent: false,
+                    stop_pending: false,
                     started: false,
                     start_failed: false,
                     start_tries: 0,
@@ -375,6 +390,7 @@ impl MicPipeline {
                     native_failed: false,
                     voice_native_failed: false,
                     slots: Default::default(),
+                    stages_wanted: false,
                     stops: 0,
                 }),
                 timer: ThreadTimer::new(move || {
@@ -387,6 +403,7 @@ impl MicPipeline {
                         p.on_hands_free_poll();
                     }
                 }),
+                hands_free_watch: Mutex::new(None),
                 mic_name_fallback: ThreadTimer::new(move || {
                     if let Some(p) = on_fallback.upgrade() {
                         p.set_mic_device(true);
@@ -559,6 +576,7 @@ impl MicPipeline {
             s.pair_name = pair_name;
             s.stereo_mic = stereo_mic;
             s.start_sent = false;
+            s.stop_pending = false;
             s.started = false;
             s.start_failed = false;
             s.no_audio = false;
@@ -571,6 +589,7 @@ impl MicPipeline {
             s.mode = settings.mic_mode;
             s.disable_hands_free = settings.disable_hands_free || s.hd_voice;
             s.keep_on = settings.low_latency_mic;
+            s.stages_wanted = false;
             let config = self.settings.mic();
             log::info(
                 "mic",
@@ -653,6 +672,7 @@ impl MicPipeline {
                 s.session = None;
                 s.keep_on = false;
                 Self::reset_hands_free_locked(&mut s);
+                self.stop_hands_free_watch();
                 self.update_status_locked(&mut s, "session detached");
             }
         }
@@ -779,7 +799,7 @@ impl MicPipeline {
         self.flush.store(true, Ordering::SeqCst);
         if hd_voice {
             Self::reset_hands_free_locked(s);
-            self.hands_free_poll.change(None);
+            self.stop_hands_free_watch();
         }
         true
     }
@@ -839,22 +859,32 @@ impl MicPipeline {
     // HD voice).
     fn apply_streaming_locked(&self, s: &mut Shared, reason: &str) {
         if !streaming(s) {
-            self.timer.change(None);
-            self.hands_free_poll.change(None);
             s.hands_free_mic = false;
             if !s.hands_free_audio {
                 Self::complete_hands_free_ended_locked(s);
             }
-            if s.start_sent {
-                if let Some(attached) = s.session.clone() {
-                    let _ = self.stop_locked(s, &attached, reason);
-                }
+            if !s.start_sent || s.session.is_none() {
+                self.timer.change(None);
+                self.stop_hands_free_watch();
+            } else if !s.stop_pending {
+                // The timer sends it (on_timer); no START re-send runs meanwhile. The Hands-Free check keeps running:
+                // a call app moving to the AirPods' Hands-Free mic must still stop the stream at once.
+                log::info("mic", format!("STOP in {STOP_HOLD_MS} ms ({reason})"));
+                s.stop_pending = true;
+                self.arm_locked(STOP_HOLD_MS);
             }
             return;
+        }
+        if s.stop_pending {
+            s.stop_pending = false;
+            log::info("mic", format!("held STOP cancelled ({reason})"));
         }
         let Some(session) = s.session.clone() else {
             return;
         };
+        if !s.stages_wanted {
+            self.request_stages_locked(s, &self.settings.mic());
+        }
         if !s.hd_voice {
             self.hands_free_poll.change(Some(Duration::ZERO));
         }
@@ -870,6 +900,14 @@ impl MicPipeline {
         let Some(session) = s.session.clone() else {
             return;
         };
+        if s.stop_pending {
+            if !streaming(&s) && s.start_sent {
+                let _ = self.stop_locked(&mut s, &session, &format!("nobody listened for {STOP_HOLD_MS} ms"));
+            }
+            s.stop_pending = false;
+            self.stop_hands_free_watch();
+            return;
+        }
         if !streaming(&s) || s.hands_free_audio || s.hands_free_mic || !is_ready(&session) {
             // Capture start, session ready and the end of Hands-Free use restart the wait.
             return;
@@ -1041,16 +1079,26 @@ impl MicPipeline {
     // Timer thread, re-armed while the mic streams (one check at a time). The native check enumerates audio sessions,
     // so it runs outside the lock; a result for a pair that detached meanwhile is dropped.
     fn on_hands_free_poll(&self) {
+        // While the stream runs, or its STOP is held back.
+        let checks = |s: &Shared| (streaming(s) || s.stop_pending) && !s.hd_voice;
         let address = {
             let s = self.lock();
             match &s.session {
-                Some(session) if streaming(&s) && !s.hd_voice => session.address(),
-                _ => return,
+                Some(session) if checks(&s) => session.address(),
+                _ => {
+                    self.stop_hands_free_watch();
+                    return;
+                }
             }
         };
+        let watched = self.watch_hands_free(address);
         let in_use = self.hands_free_mic_in_use(address);
         let mut s = self.lock();
-        if !streaming(&s) || s.hd_voice || s.session.as_ref().map(|session| session.address()) != Some(address) {
+        if !checks(&s) || s.session.as_ref().map(|session| session.address()) != Some(address) {
+            // Stopped (or detached) while this check ran: its watch must not outlive the stream.
+            if !checks(&s) || s.session.is_none() {
+                self.stop_hands_free_watch();
+            }
             return;
         }
         if in_use != s.hands_free_mic {
@@ -1058,7 +1106,49 @@ impl MicPipeline {
             let audio = s.hands_free_audio;
             self.set_hands_free_locked(&mut s, audio, in_use, "Hands-Free mic");
         }
-        self.hands_free_poll.change(Some(Duration::from_millis(HANDS_FREE_POLL_MS)));
+        let every = if watched { HANDS_FREE_POLL_MS } else { HANDS_FREE_FAST_POLL_MS };
+        self.hands_free_poll.change(Some(Duration::from_millis(every)));
+    }
+
+    // Poll thread: makes sure the pair's Hands-Free mic sessions are watched (again when it had no capture endpoint
+    // yet); false when the watch could not be set up.
+    fn watch_hands_free(&self, address: u64) -> bool {
+        let mut watch = self.hands_free_watch.lock().unwrap_or_else(|e| e.into_inner());
+        if watch.as_ref().is_some_and(|(watched, w)| *watched == address && w.watching()) {
+            return true;
+        }
+        let me = self.me.clone();
+        let started = HandsFreeWatch::start(
+            address,
+            Arc::new(move || {
+                if let Some(p) = me.upgrade() {
+                    p.hands_free_poll.change(Some(Duration::ZERO));
+                }
+            }),
+        );
+        // Replacing drops the old watch here, on the poll thread (MTA since `start`).
+        match started {
+            Ok(started) => {
+                *watch = Some((address, started));
+                true
+            }
+            Err(e) => {
+                log::warn("mic", format!("Hands-Free mic watch failed: 0x{:08X}", e.code().0));
+                *watch = None;
+                false
+            }
+        }
+    }
+
+    // The stream stopped: the watch is dropped on a worker (never on one of its own callbacks' threads).
+    fn stop_hands_free_watch(&self) {
+        self.hands_free_poll.change(None);
+        if let Some(watch) = self.hands_free_watch.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            thread::spawn(move || {
+                let _ = native::ensure_mta();
+                drop(watch);
+            });
+        }
     }
 
     // Enumerates audio sessions (a few ms); false while Hands-Free is disabled for the pair.
@@ -1148,12 +1238,21 @@ impl MicPipeline {
         }
     }
 
-    // The config holds only listed ids (checked on load and by the page commands).
+    // The config holds only listed ids (checked on load and by the page commands). A model load takes up to a second
+    // and its memory stays: nothing loads before the first capture of a session (or at attach with low mic latency,
+    // where a recording must start at once); from then on the stages stay loaded until detach.
     fn request_stages_locked(&self, s: &mut Shared, config: &MicConfig) {
+        if !s.stages_wanted {
+            if !(s.stereo_mic || s.hd_voice) || !(s.keep_on || self.capturing()) {
+                return;
+            }
+            s.stages_wanted = true;
+        }
         let mode = config.effective_mode(s.mode);
         let model = config.models.get(&mode).and_then(|id| mic_catalog::find_model(mode, id));
-        self.request_locked(s, MicSlot::Mode, model);
-        self.request_locked(s, MicSlot::Enhancement, config.enhancement.as_deref().and_then(mic_catalog::find_enhancement));
+        self.request_locked(s, MicSlot::Mode, mode, model);
+        let enhancement = config.enhancement.as_deref().and_then(mic_catalog::find_enhancement);
+        self.request_locked(s, MicSlot::Enhancement, mode, enhancement);
     }
 
     fn report_locked(&self, s: &Shared, slot: MicSlot, id: Option<&str>, load: StageLoad, code: Option<&str>) {
@@ -1165,7 +1264,7 @@ impl MicPipeline {
 
     // Starts creating the slot's stage unless already requested; None = none, and "raw" has no stage. Stages are
     // created on a worker thread (model loads take up to a second) and swapped in by the mic thread at a frame boundary.
-    fn request_locked(&self, s: &mut Shared, slot: MicSlot, option: Option<&'static MicOption>) {
+    fn request_locked(&self, s: &mut Shared, slot: MicSlot, mode: MicMode, option: Option<&'static MicOption>) {
         let index = slot as usize;
         let id = option.map(|o| o.id);
         if id == s.slots[index].requested {
@@ -1182,42 +1281,111 @@ impl MicPipeline {
         log::info("mic", format!("{} {} loading", SLOT_KINDS[index], option.id));
         self.report_locked(s, slot, id, StageLoad::Loading, None);
         if let Some(me) = self.me.upgrade() {
-            thread::spawn(move || me.create_stage(slot, option, generation));
+            thread::spawn(move || me.create_stage(slot, mode, option, generation));
         }
     }
 
-    fn create_stage(&self, slot: MicSlot, option: &'static MicOption, generation: u64) {
+    fn create_stage(&self, slot: MicSlot, mode: MicMode, requested: &'static MicOption, generation: u64) {
         let index = slot as usize;
         let kind = SLOT_KINDS[index];
         let start = tick();
-        let stage = match near_voice::create(option.id) {
+        let stage = match near_voice::create(requested.id) {
             Ok(stage) => stage,
             Err(e) => {
                 let mut s = self.lock();
                 log::error(
                     "mic",
-                    format!("{kind} {} could not be created, keeping {}", option.id, s.slots[index].published.unwrap_or("off")),
+                    format!("{kind} {} could not be created, keeping {}", requested.id, s.slots[index].published.unwrap_or("off")),
                     Some(&e),
                 );
                 if generation == s.slots[index].generation {
                     s.slots[index].requested = s.slots[index].published;
-                    self.report_locked(&s, slot, Some(option.id), StageLoad::Failed, Some(failure_code(&e)));
+                    self.report_locked(&s, slot, Some(requested.id), StageLoad::Failed, Some(failure_code(&e)));
                 }
                 return;
             }
         };
-        log::info("mic", format!("{kind} {} created in {} ms", option.id, tick() - start));
-        let unused = {
+        log::info("mic", format!("{kind} {} created in {} ms", requested.id, tick() - start));
+        let (option, stage) = if slot == MicSlot::Mode && self.capturing() {
+            self.fit_real_time(mode, requested, stage, generation)
+        } else {
+            // Not capturing (low mic latency's load at attach), Windows throttles this process: a timing would lie.
+            (requested, stage)
+        };
+        let (unused, address) = {
             let mut s = self.lock();
+            let address = s.session.as_ref().map_or(0, |session| session.address());
             if generation == s.slots[index].generation {
+                // A lighter model stands in for the requested one; the step-down below saves it as the mode's choice,
+                // and that request then finds it loaded.
+                s.slots[index].requested = Some(option.id);
                 let unused = self.publish_locked(&mut s, index, Swap { option: Some(option), stage });
                 self.report_locked(&s, slot, Some(option.id), StageLoad::Ready, None);
-                unused
+                (unused, address)
             } else {
-                stage
+                (stage, 0)
             }
         };
         drop(unused);
+        if address != 0 && option.id != requested.id {
+            for handler in self.model_too_slow.handlers() {
+                handler(address, requested.id);
+            }
+        }
+    }
+
+    // Loader thread, before a mode model goes live: times it on BENCH_FRAMES frames and, while it is too slow for real
+    // time on this PC, loads the next lighter model (chosen by measured frame time) instead. Returns the model to run.
+    fn fit_real_time(
+        &self,
+        mode: MicMode,
+        requested: &'static MicOption,
+        stage: Option<Box<dyn MicStage>>,
+        generation: u64,
+    ) -> (&'static MicOption, Option<Box<dyn MicStage>>) {
+        let (mut option, mut stage) = (requested, stage);
+        let Some(running) = stage.as_mut() else {
+            return (option, stage);
+        };
+        if mic_catalog::frame_time(option.id).is_some_and(|t| t <= mic_catalog::REAL_TIME_FRAME) {
+            return (option, stage);
+        }
+        // The mic thread runs the stages with FTZ/DAZ; without it here, subnormals would slow the timing.
+        let _ = near_voice::set_ftz_daz();
+        let mut took = time_frames(running.as_mut());
+        mic_catalog::record_frame_time(option.id, took);
+        log::info("mic", format!("mode model {} takes {:.2} ms per 10 ms frame here", option.id, ms_f(took)));
+        while took > mic_catalog::REAL_TIME_FRAME {
+            let Some(next) = mic_catalog::lighter_model(mode, requested.id).filter(|next| next.id != option.id) else {
+                log::warn("mic", format!("mode model {} is too slow here and nothing lighter loads; keeping it", option.id));
+                break;
+            };
+            if generation != self.lock().slots[MicSlot::Mode as usize].generation {
+                break;
+            }
+            let measured = mic_catalog::frame_time(next.id);
+            log::warn("mic", format!("mode model {} too slow for real time here, loading {} instead", option.id, next.id));
+            let mut next_stage = match near_voice::create(next.id) {
+                Ok(Some(next_stage)) => next_stage,
+                Ok(None) => break,
+                Err(e) => {
+                    log::error("mic", format!("mode model {} could not be created", next.id), Some(&e));
+                    break;
+                }
+            };
+            if measured.is_some() {
+                // Every lighter model is timed already and none keeps up: this is the fastest of them.
+                dispose_later(stage.replace(next_stage));
+                option = next;
+                break;
+            }
+            took = time_frames(next_stage.as_mut());
+            mic_catalog::record_frame_time(next.id, took);
+            log::info("mic", format!("mode model {} takes {:.2} ms per 10 ms frame here", next.id, ms_f(took)));
+            dispose_later(stage.replace(next_stage));
+            option = next;
+        }
+        (option, stage)
     }
 
     // Returns the stage of a pending swap the mic thread never took, for the caller to drop.
@@ -1310,6 +1478,7 @@ impl MicPipeline {
     // the stall timer so no START re-send follows the STOP. The signal is set once the STOP is written.
     fn stop_locked(&self, s: &mut Shared, session: &Arc<AapSession>, reason: &str) -> Signal {
         s.start_sent = false;
+        s.stop_pending = false;
         s.started = false;
         s.start_failed = false;
         s.no_audio = false;
@@ -1393,9 +1562,9 @@ impl MicPipeline {
             return;
         }
         if !self.capturing() {
+            // Nothing records: an unavailable virtual mic pipe (the service is down, shown as such) is no mic problem.
             self.fault.store(0, Ordering::SeqCst);
-            let status = if s.app_capture == CaptureState::Unavailable { MicStatus::Problem } else { MicStatus::NotActive };
-            self.set_status_locked(status, reason);
+            self.set_status_locked(MicStatus::NotActive, reason);
             return;
         }
         let off = s.session.is_none() || s.hands_free_audio || s.hands_free_mic;
@@ -1536,9 +1705,64 @@ impl LevelMeter {
     }
 }
 
+// Frames timed before a mode model goes live: 0.3 s of audio, enough for a steady median.
+const BENCH_FRAMES: usize = 30;
+
+/// Median time `stage` takes per 10 ms frame, on quiet noise (about -66 dBFS, inaudible in the state it leaves).
+fn time_frames(stage: &mut dyn MicStage) -> Duration {
+    let mut frame = [0f32; FRAME];
+    let mut times = [Duration::ZERO; BENCH_FRAMES];
+    let mut noise = 0x2545_F491u32;
+    for time in &mut times {
+        for x in &mut frame {
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            *x = (noise as f32 / u32::MAX as f32 - 0.5) * 0.001;
+        }
+        let start = Instant::now();
+        stage.process(&mut frame);
+        *time = start.elapsed();
+    }
+    times.sort();
+    times[BENCH_FRAMES / 2]
+}
+
+fn ms_f(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
+
 fn apply_gain(samples: &mut [f32]) {
     for sample in samples {
         *sample *= MAKE_UP_GAIN;
+    }
+}
+
+// Length of the crossfade between two stages (one 10 ms frame).
+const CROSSFADE: usize = FRAME;
+
+// A stage switch in progress: the old path (its stage, or the dry signal for None) keeps playing alone while the new
+// stage fills its own delay (`hold` samples), then the two crossfade over CROSSFADE samples and the old one is dropped.
+// A hard switch would cut the voice for the new model's delay and click.
+struct Fade {
+    old: Option<Box<dyn MicStage>>,
+    hold: usize,
+    ramp: usize,
+}
+
+impl Fade {
+    // Mixes the old path's output into `frame` (the new path's); true once the crossfade is done.
+    fn mix(&mut self, frame: &mut [f32], old: &[f32]) -> bool {
+        for (y, &o) in frame.iter_mut().zip(old) {
+            if self.hold > 0 {
+                *y = o;
+                self.hold -= 1;
+            } else if self.ramp < CROSSFADE {
+                self.ramp += 1;
+                *y = o + (*y - o) * (self.ramp as f32 / CROSSFADE as f32);
+            }
+        }
+        self.hold == 0 && self.ramp >= CROSSFADE
     }
 }
 
@@ -1547,31 +1771,89 @@ fn apply_gain(samples: &mut [f32]) {
 struct ActiveStage {
     stage: Option<Box<dyn MicStage>>,
     option: Option<&'static MicOption>,
+    fade: Option<Fade>,
+    // The old path's output during a fade.
+    old_output: Vec<f32>,
 }
 
 impl ActiveStage {
-    // At a frame boundary: applies a pending swap.
+    // At a frame boundary: applies a pending swap, fading from the stage that played until now.
     fn take_swap(&mut self, pending: &Mutex<Option<Swap>>, kind: &str) {
         let Some(swap) = pending.lock().unwrap_or_else(|e| e.into_inner()).take() else {
             return;
         };
-        dispose_later(self.stage.take());
+        let old = match self.fade.take() {
+            // Mid-switch: the stage still filling its delay was never heard; the old path keeps playing.
+            Some(fade) => {
+                dispose_later(self.stage.take());
+                fade.old
+            }
+            None => self.stage.take(),
+        };
+        if old.is_some() || swap.stage.is_some() {
+            let hold = swap.option.filter(|_| swap.stage.is_some()).map_or(0, |o| (o.latency_ms * 48.0).round() as usize);
+            self.fade = Some(Fade { old, hold, ramp: 0 });
+        }
         self.stage = swap.stage;
         self.option = swap.option;
         log::info("mic", format!("{kind} -> {}", swap.option.map_or("off", |o| o.id)));
     }
 
-    // A stage that fails is dropped and the frame passes through as it is; returns the dropped option's id (as Some).
+    fn is_active(&self) -> bool {
+        self.stage.is_some() || self.fade.is_some()
+    }
+
+    // Detach: drops the stage and a fade's old one.
+    fn clear(&mut self) {
+        dispose_later(self.stage.take());
+        dispose_later(self.fade.take().and_then(|fade| fade.old));
+        self.option = None;
+    }
+
+    // A stage that fails is dropped and the frame passes through as it is (a fade ends with it); returns the dropped
+    // option's id (as Some).
     fn run(&mut self, frame: &mut [f32], kind: &str) -> Option<Option<&'static str>> {
+        let mut fade = self.fade.take();
+        if let Some(fade) = fade.as_mut() {
+            self.old_output.clear();
+            self.old_output.extend_from_slice(frame);
+            if let Some(old) = fade.old.as_mut() {
+                old.process(&mut self.old_output);
+                // Its frame passed through as it was: the dry signal stands in for it.
+                if old.failure().is_some() {
+                    dispose_later(fade.old.take());
+                }
+            }
+        }
+        let failed = self.run_stage(frame, kind);
+        if let Some(mut fade) = fade {
+            if failed.is_none() && !fade.mix(frame, &self.old_output) {
+                self.fade = Some(fade);
+            } else {
+                dispose_later(fade.old.take());
+            }
+        }
+        failed
+    }
+
+    fn run_stage(&mut self, frame: &mut [f32], kind: &str) -> Option<Option<&'static str>> {
         let stage = self.stage.as_mut()?;
         stage.process(frame);
         let reason = stage.failure()?.to_string();
+        Some(self.drop_failed(kind, &reason))
+    }
+
+    // Drops the running stage (and a fade); returns its option's id.
+    fn drop_failed(&mut self, kind: &str, reason: &str) -> Option<&'static str> {
         let id = self.option.map(|o| o.id);
         log::error("mic", format!("{kind} {} failed while running, dropped", id.unwrap_or("")), Some(&reason));
-        dispose_later(self.stage.take());
-        self.option = None;
-        Some(id)
+        self.clear();
+        id
     }
+}
+
+fn all_finite(frame: &[f32]) -> bool {
+    frame.iter().all(|x| x.is_finite())
 }
 
 // The mic thread's state (one session at a time; reset on detach after its read loop ended).
@@ -1680,8 +1962,7 @@ impl MicThread {
         s.voice_native_failed = false;
         for (index, active) in self.active.iter_mut().enumerate() {
             self.p.reset_slot_locked(&mut s, index);
-            dispose_later(active.stage.take());
-            active.option = None;
+            active.clear();
         }
     }
 
@@ -1893,7 +2174,7 @@ impl MicThread {
             active.take_swap(&self.p.pending[index], SLOT_KINDS[index]);
         }
         let mut ready = 0;
-        if self.active.iter().all(|a| a.stage.is_none()) {
+        if !self.active.iter().any(ActiveStage::is_active) {
             ready = self.fill;
             apply_gain(&mut self.pcm[..ready]);
         } else {
@@ -1901,9 +2182,23 @@ impl MicThread {
                 let frame = &mut self.pcm[ready..ready + FRAME];
                 let start = Instant::now();
                 let [model, enhancement] = &mut self.active;
-                let model_failed = model.run(frame, SLOT_KINDS[0]);
+                let mut model_failed = model.run(frame, SLOT_KINDS[0]);
+                // A NaN or infinity would stay in every later filter and level state (and come out as silence for
+                // good): the frame is muted before the enhancement sees it, and the stage that made it is dropped.
+                if !all_finite(frame) {
+                    frame.fill(0.0);
+                    if model_failed.is_none() && model.is_active() {
+                        model_failed = Some(model.drop_failed(SLOT_KINDS[0], "non-finite output"));
+                    }
+                }
                 apply_gain(frame);
-                let enhancement_failed = enhancement.run(frame, SLOT_KINDS[1]);
+                let mut enhancement_failed = enhancement.run(frame, SLOT_KINDS[1]);
+                if !all_finite(frame) {
+                    frame.fill(0.0);
+                    if enhancement_failed.is_none() && enhancement.is_active() {
+                        enhancement_failed = Some(enhancement.drop_failed(SLOT_KINDS[1], "non-finite output"));
+                    }
+                }
                 let took = start.elapsed();
                 self.frames += 1;
                 if took > FRAME_BUDGET {
@@ -1980,6 +2275,8 @@ impl MicThread {
         {
             self.slow_checks = 0;
             self.slow_cooldown = SLOW_COOLDOWN;
+            // Its load-time timing passed, yet it falls behind here: the next load must not skip the check.
+            mic_catalog::record_frame_time(option.id, FRAME_BUDGET);
             let address = self.p.lock().session.as_ref().map_or(0, |session| session.address());
             for handler in self.p.model_too_slow.handlers() {
                 handler(address, option.id);
@@ -2067,6 +2364,77 @@ mod tests {
         assert_eq!(meter.take(), "rms -6.0 dBFS, peak -6.0 dBFS");
         meter.add(0.0);
         assert_eq!(meter.take(), "rms -120.0 dBFS, peak -120.0 dBFS");
+    }
+
+    // Writes one value.
+    struct Constant(f32);
+
+    impl MicStage for Constant {
+        fn process(&mut self, frame: &mut [f32]) {
+            frame.fill(self.0);
+        }
+    }
+
+    fn swap(option: Option<&'static MicOption>, value: f32) -> Mutex<Option<Swap>> {
+        Mutex::new(Some(Swap { option, stage: Some(Box::new(Constant(value))) }))
+    }
+
+    #[test]
+    fn stage_switch_holds_the_old_path_then_crossfades() {
+        let mut active = ActiveStage::default();
+        // From nothing (the dry signal) to a stage without delay: a crossfade over the first frame.
+        active.take_swap(&swap(mic_catalog::find_enhancement("clearAuto"), 1.0), "test");
+        let mut frame = [0.5; FRAME];
+        assert_eq!(active.run(&mut frame, "test"), None);
+        assert!(frame[0] > 0.5 && frame[0] < 0.51);
+        assert!(frame.windows(2).all(|w| w[1] >= w[0]));
+        assert_eq!(frame[FRAME - 1], 1.0);
+        assert!(active.fade.is_none());
+        // To DPDFNet-2 (50 ms delay): the old stage plays alone for 5 frames, then the crossfade.
+        let dpdfnet2 = mic_catalog::find_model(MicMode::VoiceIsolation, "dpdfnet2");
+        active.take_swap(&swap(dpdfnet2, -1.0), "test");
+        for _ in 0..5 {
+            let mut frame = [0.0; FRAME];
+            active.run(&mut frame, "test");
+            assert!(frame.iter().all(|&x| x == 1.0));
+        }
+        let mut frame = [0.0; FRAME];
+        active.run(&mut frame, "test");
+        assert!(frame[0] < 1.0 && frame[0] > 0.99);
+        assert_eq!(frame[FRAME - 1], -1.0);
+        assert!(active.fade.is_none());
+        // A swap to "off" fades back to the dry signal at once.
+        active.take_swap(&Mutex::new(Some(Swap { option: None, stage: None })), "test");
+        let mut frame = [0.25; FRAME];
+        active.run(&mut frame, "test");
+        assert!(frame[0] < -0.99);
+        assert_eq!(frame[FRAME - 1], 0.25);
+        assert!(!active.is_active());
+    }
+
+    #[test]
+    fn a_swap_mid_fade_keeps_the_old_path() {
+        let mut active = ActiveStage::default();
+        let dpdfnet2 = mic_catalog::find_model(MicMode::VoiceIsolation, "dpdfnet2");
+        active.take_swap(&swap(mic_catalog::find_enhancement("clearAuto"), 1.0), "test");
+        active.run(&mut [0.0; FRAME], "test");
+        active.take_swap(&swap(dpdfnet2, -1.0), "test");
+        active.run(&mut [0.0; FRAME], "test");
+        // The -1 stage was never heard: the next switch still holds the 1.0 stage.
+        active.take_swap(&swap(dpdfnet2, 3.0), "test");
+        let mut frame = [0.0; FRAME];
+        active.run(&mut frame, "test");
+        assert!(frame.iter().all(|&x| x == 1.0));
+        active.clear();
+        assert!(!active.is_active());
+    }
+
+    #[test]
+    fn frame_timing_is_a_median() {
+        assert!(time_frames(&mut Constant(0.0)) < Duration::from_millis(1));
+        assert!(all_finite(&[0.0, 1.0]));
+        assert!(!all_finite(&[0.0, f32::NAN]));
+        assert!(!all_finite(&[f32::INFINITY]));
     }
 
     #[test]
