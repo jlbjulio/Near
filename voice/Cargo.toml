@@ -7,4 +7,4 @@ description = "Near's mic stages: noise suppression models and voice enhancement
 license = "GPL-3.0-only"
 
 [dependencies]
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_LibraryLoader"] }

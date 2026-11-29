@@ -69,8 +69,7 @@ impl Compressor {
         };
         let coefficient = if target_db < self.gain_db { self.attack } else { self.release };
         self.gain_db = target_db + coefficient * (self.gain_db - target_db);
-        let wet = x * (self.gain_db * level::LOG2_PER_DB).exp2();
-        x + (wet - x)
+        x * (self.gain_db * level::LOG2_PER_DB).exp2()
     }
 
     fn gain_for(&self, level_db: f32) -> f32 {
@@ -270,8 +269,8 @@ const MAX_DOWN_DB_PER_FRAME: f32 = 20.0 / 100.0;
 /// -60 dBFS). Gain = target - speech level, limited to [-24 dB, max gain] and capped so the noise floor never comes
 /// out above the noise ceiling (AGC2 max_output_noise_level_dbfs). The gain moves at most 6 dB/s up (AGC2
 /// max_gain_change_db_per_second) and 20 dB/s down, ramped per sample across the frame. Runs after the pipeline's
-/// fixed x4 (like every stage), starts at 0 dB and sets the final speech level itself; the gain range is relative to
-/// that x4 signal. The audio does not pass through RNNoise: no latency. Creation fails when rnnoise.dll is missing.
+/// fixed x4 (like every enhancement; the mode model runs before it), starts at 0 dB and sets the final speech level
+/// itself; the gain range is relative to that x4 signal. The audio does not pass through RNNoise: no latency. Creation fails when rnnoise.dll is missing.
 /// One caller at a time.
 pub struct Leveller {
     vad: Denoiser,
@@ -349,7 +348,8 @@ fn high_shelf(hz: f32, gain_db: f32) -> Biquad {
     Biquad::high_shelf(level::SAMPLE_RATE, hz, 0.7071, gain_db)
 }
 
-// Voice enhancements: fixed chains, run after the mode's model on the x4 signal like every stage. Thresholds are tuned
+// Voice enhancements: fixed chains, run on the x4 signal (the pipeline applies x4 after the mode's model, which sees
+// the x1 signal). Thresholds are tuned
 // for the measured AirPods speech level (about -36 dBFS RMS at x1, so about -24 dBFS after x4). Every chain is loudness
 // matched to enhancement Off at that level: chains without leveller end in a fixed make-up gain; chains with leveller
 // level speech to the loudness of Off and end in a make-up gain for the compression after the leveller. All blocks

@@ -756,8 +756,12 @@ begin
       Abort;
     end;
   end;
-  if KnowsSetupSwitches(NearExe) then
-    Exec(NearExe, '--unregister-startup', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  // Every user's logon task (\Near startup (<SID>), in the root folder); the elevated uninstaller sees them all.
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -Command "Get-ScheduledTask -TaskPath ''\'' -TaskName ''Near startup (*'' ' +
+    '-ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false"',
+    '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Log(Format('Logon tasks removed: %d', [Code]));
   RemoveRunValues;
   // Silent uninstalls keep them.
   if not UninstallSilent then

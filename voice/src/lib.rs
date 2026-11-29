@@ -17,7 +17,7 @@ pub use soft_limiter::to_pcm16;
 pub use webrtc_apm::WebRtcApm;
 
 use modes::{DfnStage, ResidualFilterStage};
-use onnx::{DpdfNetStage, FastEnhancerStage, HighBand, NsNet2Stage, Spectrum16kStage};
+use onnx::{DpdfNetStage, FastEnhancerStage, HighBand, Spectrum16kStage};
 
 /// Samples per frame: 10 ms at 48 kHz.
 pub const FRAME: usize = 480;
@@ -66,6 +66,13 @@ pub struct MicOption {
     pub latency_ms: f32,
 }
 
+impl MicOption {
+    /// "raw" runs no stage; every other option creates one (which fails when a DLL or model is missing).
+    pub fn has_stage(&self) -> bool {
+        self.id != "raw"
+    }
+}
+
 const fn option(id: &'static str, name: &'static str, weight: &'static str, threads: u32, mmacs: u32, latency_ms: f32) -> MicOption {
     MicOption { id, name, weight, threads, mmacs, latency_ms }
 }
@@ -73,7 +80,6 @@ const fn option(id: &'static str, name: &'static str, weight: &'static str, thre
 const LIGHT: &str = "light";
 const MEDIUM: &str = "medium";
 const HEAVY: &str = "heavy";
-const VERY_HEAVY: &str = "veryHeavy";
 
 // The models of each mic mode and the voice enhancements, in picker order (the user's preference order). Ids are stored
 // in settings and sent to the UI; names are technical English (not localized). MMAC/s is counted from each ONNX graph
@@ -85,11 +91,8 @@ pub const STANDARD: &[MicOption] = &[
 ];
 
 pub const VOICE_ISOLATION: &[MicOption] = &[
-    option("dpdfnet8-t4", "DPDFNet-8 48k, 4 threads", HEAVY, 4, 8224, 50.0),
     option("dpdfnet8", "DPDFNet-8 48k", HEAVY, 1, 8224, 50.0),
     option("dpdfnet2", "DPDFNet-2 48k", HEAVY, 1, 2689, 50.0),
-    option("nsnet2", "NSNet2 48k", MEDIUM, 1, 592, 19.3),
-    option("fastenhancer-l", "FastEnhancer-L 48k", VERY_HEAVY, 1, 37549, 20.5),
     option("fastenhancer-m", "FastEnhancer-M 48k", HEAVY, 1, 9628, 18.0),
     option("fastenhancer-s", "FastEnhancer-S 48k", MEDIUM, 1, 2302, 20.7),
     option("fastenhancer-b", "FastEnhancer-B 48k", MEDIUM, 1, 1016, 20.7),
@@ -111,7 +114,8 @@ pub const ENHANCEMENTS: &[MicOption] = &[
 
 /// The model each mode uses until the user picks another: Standard, Voice Isolation, Wide Spectrum.
 pub const DEFAULT_STANDARD: &str = "gtcrn-vd";
-pub const DEFAULT_VOICE_ISOLATION: &str = "dpdfnet8";
+// DPDFNet-2: about a third of DPDFNet-8's compute, real time on PCs where DPDFNet-8 falls behind.
+pub const DEFAULT_VOICE_ISOLATION: &str = "dpdfnet2";
 pub const DEFAULT_WIDE_SPECTRUM: &str = "webrtc-ns";
 
 /// Creates the stage of a mic catalog id (a mode model or a voice enhancement). `Ok(None)` for "raw" (no stage);
@@ -123,11 +127,8 @@ pub fn create(id: &str) -> Result<Option<Box<dyn MicStage>>, String> {
     match id {
         "gtcrn-vd" => boxed(Spectrum16kStage::new(&Spectrum16kStage::vd_spec_file("gtcrn"), HighBand::GainTransfer)),
         "gtcrn-hbpass" => boxed(Spectrum16kStage::new(Spectrum16kStage::GTCRN_FILE, HighBand::Pass)),
-        "dpdfnet8-t4" => boxed(DpdfNetStage::new(DpdfNetStage::DPDF8_FILE, 4)),
         "dpdfnet8" => boxed(DpdfNetStage::new(DpdfNetStage::DPDF8_FILE, 1)),
         "dpdfnet2" => boxed(DpdfNetStage::new(DpdfNetStage::DPDF2_FILE, 1)),
-        "nsnet2" => boxed(NsNet2Stage::new()),
-        "fastenhancer-l" => boxed(FastEnhancerStage::new(FastEnhancerStage::L48K_FILE)),
         "fastenhancer-m" => boxed(FastEnhancerStage::new(FastEnhancerStage::M48K_FILE)),
         "fastenhancer-s" => boxed(FastEnhancerStage::new(FastEnhancerStage::S48K_FILE)),
         "fastenhancer-b" => boxed(FastEnhancerStage::new(FastEnhancerStage::B48K_FILE)),

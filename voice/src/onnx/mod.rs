@@ -6,4 +6,4 @@ mod stages;
 
 pub use band_split::{BandSplit16k, HighBand};
 pub use model::OnnxModel;
-pub use stages::{DpdfNetStage, FastEnhancerStage, NsNet2Stage, Spectrum16kStage};
+pub use stages::{DpdfNetStage, FastEnhancerStage, Spectrum16kStage};

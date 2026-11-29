@@ -10,9 +10,21 @@ pub const MODEL_FILE: &str = "DeepFilterNet3_onnx.tar.gz";
 // >= 100 dB = no limit in libDF (full suppression).
 const ATTENUATION_LIMIT_DB: f32 = 100.0;
 
-// Length of models/DeepFilterNet3_onnx.tar.gz in the libDF v0.5.6 source tarball. No SHA-256 is pinned for the model
-// alone (only for the whole tarball), so the length is checked instead.
-const MODEL_LENGTH: u64 = 7983136;
+// SHA-256 of models/DeepFilterNet3_onnx.tar.gz at libDF's v0.5.6 tag (7983136 bytes).
+const MODEL_SHA256: [u8; 32] = [
+    0xc9, 0x4d, 0x91, 0xf7, 0x09, 0x11, 0x00, 0x1c, 0x94, 0x6e, 0x0f, 0xab, 0xb4, 0xaa, 0x9a, 0xdc, 0x37, 0x04, 0x5f,
+    0x45, 0xa0, 0x3b, 0x56, 0x00, 0x8c, 0xb0, 0xc8, 0x24, 0x4c, 0xb6, 0x36, 0x16,
+];
+
+pub(crate) fn sha256(data: &[u8]) -> Result<[u8; 32], String> {
+    use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+    let mut digest = [0u8; 32];
+    // SAFETY: the pseudo handle needs no open; input and output are valid slices.
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut digest) }
+        .ok()
+        .map_err(|e| format!("SHA-256 failed: {e}"))?;
+    Ok(digest)
+}
 
 struct Api {
     create: unsafe extern "C" fn(*const c_char, f32) -> *mut c_void,
@@ -55,13 +67,10 @@ impl DeepFilter {
     pub fn new() -> Result<Self, String> {
         let path = native_dir()?.join(MODEL_FILE);
         // df_create aborts the process (Rust panic in the DLL) when the model cannot be loaded, so a missing,
-        // unreadable or truncated file is caught here.
-        let length = std::fs::File::open(&path)
-            .and_then(|f| f.metadata())
-            .map_err(|e| format!("DeepFilterNet model {}: {e}", path.display()))?
-            .len();
-        if length != MODEL_LENGTH {
-            return Err(format!("DeepFilterNet model is {length} bytes, expected {MODEL_LENGTH}: {}", path.display()));
+        // unreadable, truncated or corrupt file is caught here.
+        let bytes = std::fs::read(&path).map_err(|e| format!("DeepFilterNet model {}: {e}", path.display()))?;
+        if sha256(&bytes)? != MODEL_SHA256 {
+            return Err(format!("DeepFilterNet model is damaged (SHA-256 mismatch): {}", path.display()));
         }
         // libDF unwraps the path as UTF-8 (a panic, so an abort, otherwise).
         let utf8 = path.to_str().ok_or_else(|| format!("DeepFilterNet model path is not UTF-8: {}", path.display()))?;
