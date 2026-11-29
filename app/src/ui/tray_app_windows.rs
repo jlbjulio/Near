@@ -592,7 +592,10 @@ impl TrayApp {
             // Windows often connects the AirPods by itself right after the case opens: an offer gone within
             // POPUP_HOLD_MS never flashes on screen.
             if !self.popup_held.get() {
-                self.popup_hold_timer.start(POPUP_HOLD_MS, |app| app.on_popup_hold_timer());
+                // Counted from the first offer: later resizes while the rows fill in must not push it back.
+                if !self.popup_hold_timer.is_running() {
+                    self.popup_hold_timer.start(POPUP_HOLD_MS, |app| app.on_popup_hold_timer());
+                }
                 return;
             }
             log::info("ui", "popup: show");

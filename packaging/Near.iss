@@ -510,6 +510,8 @@ const
 var
   RestartNeeded: Boolean;
   UsbipMissing: Boolean;
+  // The old service was stopped with the adapter on its USB driver, and the new one isn't installed yet.
+  ServiceDown: Boolean;
   UninstallRestartNeeded: Boolean;
   RemoveSettings: Boolean;
 
@@ -634,7 +636,22 @@ begin
   CloseNear(AddBackslash(OldDir) + 'Near.exe');
   // Keeps the adapter on its USB driver while stopped, so the new service takes it straight back.
   if not Exec(ExpandConstant('{tmp}\NearService-setup.exe'), '--stop', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-    Result := FmtMessage(CustomMessage('StopFailed'), [IntToStr(Code)]);
+    Result := FmtMessage(CustomMessage('StopFailed'), [IntToStr(Code)])
+  else
+    ServiceDown := True;
+end;
+
+// Setup ended before the new service was installed (a copy error, or the user cancelled): the stopped service starts
+// again so the adapter isn't left without a driver.
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+begin
+  if ServiceDown then
+  begin
+    Exec(ExpandConstant('{sys}\sc.exe'), 'start NearService', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Log(Format('Setup did not finish: sc start NearService: %d', [Code]));
+  end;
 end;
 
 // The old service was stopped with the adapter on its USB driver: without a working new service, Windows' own driver
@@ -682,6 +699,7 @@ begin
   // usbip-win2's drivers load after the restart; the service starts on its own then.
   if RestartNeeded then
     Params := Params + ' --no-start';
+  ServiceDown := False;
   if not Exec(ExpandConstant('{app}\NearService.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
     ServiceFailed(Code);
 end;

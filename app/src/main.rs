@@ -46,8 +46,15 @@ pub fn add_quit_requested(handler: Box<dyn Fn() + Send + Sync>) {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn RegisterApplicationRestart(command_line: PCWSTR, flags: u32) -> HRESULT;
+    fn UnregisterApplicationRestart() -> HRESULT;
 }
-const RESTART_NO_PATCH: u32 = 2;
+
+/// Restart-after-crash only: at sign-out Windows' "restartable apps" would otherwise relaunch Near even with Start
+/// with Windows off.
+pub(crate) fn unregister_restart() {
+    let _ = unsafe { UnregisterApplicationRestart() };
+}
+const RESTART_NO_PATCH: u32 = 4;
 const RESTART_NO_REBOOT: u32 = 8;
 
 fn main() {

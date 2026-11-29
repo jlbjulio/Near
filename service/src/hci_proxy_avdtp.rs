@@ -150,10 +150,11 @@ impl HciProxy {
         if code == 0x03 && ls.avdtp_requests.contains_key(&id) {
             // Connection Response to Windows' request: DCID is the AirPods' end. A pending one (result 1) is followed by
             // the final one; a refused one opens no channel.
+            // The routed ACL head holds only DCID and SCID: with the result cut off, the channel counts as opened.
             let result = (d.len() >= 6).then(|| u16_at(d, 4));
             if result != Some(1) {
                 let local = ls.avdtp_requests.remove(&id).unwrap();
-                if result == Some(0) {
+                if result.is_none_or(|r| r == 0) {
                     add_avdtp_channel(st, link, local, u16_at(d, 0));
                 }
             }

@@ -330,6 +330,10 @@ impl UiTimer {
             ui_thread::kill_timer(id);
         }
     }
+
+    pub(super) fn is_running(&self) -> bool {
+        self.0.get().is_some()
+    }
 }
 
 const WM_TRAY: u32 = WM_APP + 0x100;
@@ -1473,6 +1477,7 @@ impl TrayApp {
             return;
         }
         log::info("ui", "Windows is ending the session");
+        crate::unregister_restart();
         let (ducker, mic, connections) = (self.ducker.clone(), self.mic.clone(), self.connections.clone());
         let (done, finished) = std::sync::mpsc::channel();
         std::thread::spawn(move || {

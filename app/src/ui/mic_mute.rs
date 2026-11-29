@@ -110,7 +110,8 @@ impl MicMute {
 
     // A restarted audio service drops the old registrations; its first report is the service already running.
     fn on_audio_service_running(&self) {
-        if !self.audio_service_seen.swap(true, Ordering::SeqCst) {
+        // Skipped only when the first registration worked: if the service wasn't up at start, this is its real start.
+        if !self.audio_service_seen.swap(true, Ordering::SeqCst) && self.registration.lock().unwrap().is_some() {
             return;
         }
         log::info("mic", "mic mute: audio service started, following the endpoint again");

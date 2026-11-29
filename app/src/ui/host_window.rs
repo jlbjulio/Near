@@ -3,7 +3,7 @@ use std::{cell::RefCell, collections::HashSet, rc::Rc};
 use windows::{
     Win32::{
         Foundation::*,
-        UI::WindowsAndMessaging::{DestroyWindow, SPI_SETWORKAREA, WM_ENDSESSION},
+        UI::WindowsAndMessaging::{DestroyWindow, SPI_SETWORKAREA, WM_ENDSESSION, WM_QUERYENDSESSION},
     },
     core::{PCWSTR, w},
 };
@@ -114,6 +114,8 @@ impl WindowProc for Inner {
             native_ui::WM_DWM_COLORIZATION_COLOR_CHANGED => (self.colors_changed)(),
             native_ui::WM_HOT_KEY => (self.hot_key)(wparam.0 as i32),
             // Sign-out, shutdown or an installer's Restart Manager: Windows ends the process once this returns.
+            // Windows notes the restartable apps here, before WM_ENDSESSION.
+            WM_QUERYENDSESSION => crate::unregister_restart(),
             WM_ENDSESSION if wparam.0 != 0 => {
                 (self.end_session)();
                 return Some(LRESULT(0));

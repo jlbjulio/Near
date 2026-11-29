@@ -144,6 +144,7 @@ fn worker(owner: Weak<LowLatencyKeepAlive>, woken: mpsc::Receiver<()>) {
     let _ = native::ensure_mta();
     let mut notifications: Option<(Agile<IMMDeviceEnumerator>, Agile<IMMNotificationClient>)> = None;
     let mut playing: Option<Stream> = None;
+    let mut refused = None;
     while woken.recv().is_ok() {
         // Coalesce a burst of notifications into one check.
         while woken.recv_timeout(COALESCE).is_ok() {}
@@ -159,13 +160,18 @@ fn worker(owner: Weak<LowLatencyKeepAlive>, woken: mpsc::Receiver<()>) {
                 stream.stop();
                 log::info("keepalive", "stopped");
             }
-            if let Some((address, endpoint)) = wanted {
-                match Stream::start(endpoint, me.wake.clone()) {
+            // An endpoint that refused the stream isn't retried (or reported again) on every device or default change.
+            if refused.is_some() && refused.as_ref() != wanted.as_ref().map(|(_, id)| id) {
+                refused = None;
+            }
+            if let Some((address, endpoint)) = wanted.filter(|(_, id)| refused.as_ref() != Some(id)) {
+                match Stream::start(endpoint.clone(), me.wake.clone()) {
                     Ok(stream) => {
                         log::info("keepalive", format!("started for {}", mac::format(address)));
                         playing = Some(stream);
                     }
                     Err(e) => {
+                        refused = Some(endpoint);
                         log::warn("keepalive", format!("stream refused for {}: {e}", mac::format(address)));
                         for handler in me.failed.handlers() {
                             handler();

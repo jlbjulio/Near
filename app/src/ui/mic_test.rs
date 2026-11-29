@@ -128,6 +128,10 @@ fn record(mic: &windows::Win32::Media::Audio::IMMDevice) -> windows::core::Resul
         let started = Instant::now();
         let result = (|| -> windows::core::Result<()> {
             while samples.len() < wanted {
+                // A stream that never delivers packets would keep the test running forever.
+                if started.elapsed() > RECORD + START_LIMIT + Duration::from_secs(3) {
+                    return Err(windows::core::Error::from(windows::Win32::Foundation::ERROR_TIMEOUT.to_hresult()));
+                }
                 std::thread::sleep(POLL);
                 while capture.GetNextPacketSize()? > 0 {
                     let mut data = std::ptr::null_mut();

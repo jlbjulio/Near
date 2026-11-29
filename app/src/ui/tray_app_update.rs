@@ -23,6 +23,8 @@ const PROGRESS_STEP: u64 = 5;
 impl TrayApp {
     pub(super) fn start_update(self: &Rc<Self>) {
         if self.exiting.get() || self.update.borrow().status != UpdateStatus::Idle {
+            // The page already shows a download; give it the real status back.
+            self.send_update();
             return;
         }
         let release = self.update.borrow().release.clone();
@@ -83,6 +85,8 @@ impl TrayApp {
         if self.exiting.get() {
             return;
         }
+        // A Cancel pressed while the finished download was being checked still counts.
+        let result = result.and_then(|setup| if CANCEL.load(Ordering::SeqCst) { Err(UpdateError::Cancelled) } else { Ok(setup) });
         match result {
             Ok(setup) => {
                 log::info("update", format!("verified {}: starting the setup", setup.path.display()));

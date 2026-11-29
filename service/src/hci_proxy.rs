@@ -1985,7 +1985,8 @@ fn carries_key(opcode: u16) -> bool {
 
 // Return_Link_Keys, Link_Key_Notification, User_Passkey_Notification, LE Generate_DHKey_Complete.
 fn event_carries_secret(e: &[u8]) -> bool {
-    matches!(e[0], 0x15 | 0x18 | 0x3B) || (e[0] == 0x3E && e.len() >= 3 && e[2] == 0x09)
+    // 0x33: User Confirmation Request carries the pairing's comparison number.
+    matches!(e[0], 0x15 | 0x18 | 0x33 | 0x3B) || (e[0] == 0x3E && e.len() >= 3 && e[2] == 0x09)
 }
 
 // Legacy and extended LE advertising (parameters, data, enable, sets): Windows repeats them all day, and their
@@ -2415,6 +2416,11 @@ mod tests {
         assert!(st.ls_ref(&link).avdtp_requests.is_empty());
         st.ls(&link).avdtp_requests.insert(7, 0x0040);
         proxy.note_inbound_signaling_locked(&mut st, &link, &response(0));
+        assert_eq!(st.ls_ref(&link).avdtp.as_ref().map(|a| a.signal_remote), Some(0x0050));
+        // The real path sees only the 16-byte ACL head: 8 signaling bytes, result cut off.
+        st.ls(&link).avdtp = None;
+        st.ls(&link).avdtp_requests.insert(7, 0x0040);
+        proxy.note_inbound_signaling_locked(&mut st, &link, &response(0)[..8]);
         assert_eq!(st.ls_ref(&link).avdtp.as_ref().map(|a| a.signal_remote), Some(0x0050));
     }
 
