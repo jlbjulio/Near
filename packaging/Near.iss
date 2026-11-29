@@ -148,11 +148,12 @@ var
 begin
   // At ssInstall, not ssPostInstall: Setup asks NeedRestart before ssPostInstall. The same check as the service's:
   // usbip.exe in Program Files\USBip. Its installer always asks for a restart (AlwaysRestart), reported as 3010.
+  // Only its tools and drivers: no GUI, so no desktop icon or Start menu entry (its Visual C++ runtime task stays on).
   if (CurStep = ssInstall) and not FileExists(ExpandConstant('{commonpf64}\USBip\usbip.exe')) then
   begin
     WizardForm.StatusLabel.Caption := CustomMessage('InstallingUsbip');
     ExtractTemporaryFile('{#UsbipName}');
-    if Exec(ExpandConstant('{tmp}\{#UsbipName}'), '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010', '', SW_HIDE, ewWaitUntilTerminated, Code) and ((Code = 0) or (Code = 3010)) then
+    if Exec(ExpandConstant('{tmp}\{#UsbipName}'), '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010 /COMPONENTS="main,client"', '', SW_HIDE, ewWaitUntilTerminated, Code) and ((Code = 0) or (Code = 3010)) then
       RestartNeeded := Code = 3010
     else
       SuppressibleMsgBox(FmtMessage(CustomMessage('UsbipFailed'), [IntToStr(Code)]), mbError, MB_OK, IDOK);
