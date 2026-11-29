@@ -19,6 +19,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 
 pub(super) const SUSPEND_AFTER_MS: u32 = 30_000;
 pub(super) const DESTROY_AFTER_MS: u32 = 10 * 60_000;
+const POPUP_HOLD_MS: u32 = 700;
 
 // Match tokens.css bg-window / surface-flyout, so the window never flashes another colour before the page paints.
 const MAIN_LIGHT: Color = Color::from_rgb(0xF3, 0xF5, 0xEF);
@@ -139,6 +140,7 @@ impl TrayApp {
         };
         window.set_close_requested(Box::new(|| with_app(|app| app.hide_main())));
         window.set_height_changed(Box::new(|height| with_app(|app| app.on_main_height_changed(height))));
+        window.set_minimized_changed(Box::new(|minimized| with_app(|app| app.on_main_minimized(minimized))));
         *self.main.borrow_mut() = Some(window.clone());
         self.main_shown.set(true);
         window.show();
@@ -215,6 +217,38 @@ impl TrayApp {
             return;
         }
         self.destroy_main();
+    }
+
+    // Minimized: the page stops rendering and is suspended after SUSPEND_AFTER, as when hidden, but the window stays.
+    fn on_main_minimized(&self, minimized: bool) {
+        let Some(window) = self.main.borrow().clone() else {
+            return;
+        };
+        if !self.main_shown.get() {
+            return;
+        }
+        self.post_visibility(window.pane(), !minimized);
+        window.pane().set_visible(!minimized);
+        if minimized {
+            self.hide_timer.start(SUSPEND_AFTER_MS, |app| app.on_minimized_timer());
+        } else {
+            self.hide_timer.stop();
+            // Messages to the suspended page may have been dropped.
+            if window.pane().ready() && self.main_init_sent.get() {
+                self.send_main_refresh(window.pane());
+            }
+        }
+    }
+
+    fn on_minimized_timer(&self) {
+        self.hide_timer.stop();
+        let Some(window) = self.main.borrow().clone() else {
+            return;
+        };
+        if self.main_shown.get() && window.window_state() == FormWindowState::Minimized {
+            log::info("ui", "main window: minimized, suspend page");
+            window.pane().suspend_async();
+        }
     }
 
     pub(super) fn destroy_main(&self) {
@@ -338,6 +372,7 @@ impl TrayApp {
             }
             MessageWriter::write_state(w, state.as_deref());
             w.write_string("mic", MessageWriter::camel(self.mic_status.get()));
+            MessageWriter::write_mic_extras(w, self.mic_mute.muted());
             MessageWriter::write_mic_catalog(w);
             MessageWriter::write_mic_config(w, "micConfig", &self.settings.mic());
             MessageWriter::write_mixer(w, &self.mixer.devices(), &self.settings, &self.prefs.borrow());
@@ -350,6 +385,7 @@ impl TrayApp {
             self.settings_reset_pending.set(false);
             self.queue_toast("settingsReset", 0, Some("S1"));
         }
+        self.send_missed_toasts();
     }
 
     // Re-show of an initialized page: resends what may have changed while hidden, since hidden sends are dropped.
@@ -374,6 +410,7 @@ impl TrayApp {
         for stage in stages.into_iter().flatten() {
             self.post_main(stage);
         }
+        self.send_missed_toasts();
     }
 
     fn selected(&self) -> Option<u64> {
@@ -552,6 +589,12 @@ impl TrayApp {
                 self.park_popup();
                 return;
             }
+            // Windows often connects the AirPods by itself right after the case opens: an offer gone within
+            // POPUP_HOLD_MS never flashes on screen.
+            if !self.popup_held.get() {
+                self.popup_hold_timer.start(POPUP_HOLD_MS, |app| app.on_popup_hold_timer());
+                return;
+            }
             log::info("ui", "popup: show");
             self.popup_shown.set(true);
             window.show();
@@ -579,7 +622,15 @@ impl TrayApp {
         );
     }
 
+    fn on_popup_hold_timer(&self) {
+        self.popup_hold_timer.stop();
+        self.popup_held.set(true);
+        self.on_popup_size(self.popup_height.get());
+    }
+
     fn hide_popup(&self) {
+        self.popup_hold_timer.stop();
+        self.popup_held.set(false);
         let Some(window) = self.popup.borrow().clone() else {
             return;
         };
@@ -709,10 +760,11 @@ impl TrayApp {
 /// the game frames, and Windows holds its own notifications back too.
 fn quiet_time() -> bool {
     use windows::Win32::UI::Shell::{
-        QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+        QUNS_APP, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
     };
+    // QUNS_APP: a full-screen Store app (a video player, for one).
     unsafe { SHQueryUserNotificationState() }.is_ok_and(|state| {
-        state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE
+        state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE || state == QUNS_APP
     })
 }
 

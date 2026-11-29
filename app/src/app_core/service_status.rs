@@ -27,7 +27,7 @@ use windows::{
     core::{HSTRING, PCWSTR},
 };
 
-/// Near service state; values 0 to 4 match the service's.
+/// Near service state; values 0 to 3 match the service's.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ServiceState {
@@ -37,8 +37,6 @@ pub enum ServiceState {
     Native = 2,
     /// No adapter to take over (`ServiceStatus::detail` says why).
     Unsupported = 3,
-    /// An update is installing: the app closes and the new service reopens it.
-    Updating = 4,
     /// App side only: the pipe cannot be opened and the Guard did not trip.
     NotRunning = 5,
 }
@@ -50,7 +48,6 @@ impl ServiceState {
             1 => Self::Running,
             2 => Self::Native,
             3 => Self::Unsupported,
-            4 => Self::Updating,
             5 => Self::NotRunning,
             _ => return None,
         })
@@ -175,7 +172,6 @@ impl ServiceStatus {
 
     /// The state detail says usbip-win2 is installed but its driver needs a Windows restart (contract 3): shown like
     /// `waits_for_restart`.
-    #[allow(dead_code)] // For tray_app.rs (the Restart page).
     pub fn needs_restart(&self) -> bool {
         let inner = self.lock();
         is_restart_detail(inner.state, &inner.detail)
@@ -257,7 +253,7 @@ impl ServiceStatus {
             };
             if buffer[0] != service_pipes::SERVICE_STATE_MESSAGE
                 || count < 2
-                || buffer[1] > ServiceState::Updating as u8
+                || buffer[1] > ServiceState::Unsupported as u8
             {
                 log::warn("service", format!("unknown message 0x{:02X} ({count} bytes), ignored", buffer[0]));
                 continue;

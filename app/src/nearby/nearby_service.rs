@@ -567,7 +567,7 @@ impl NearbyService {
             changed = update(pair, data, model, batteries, &mut inner.expiry_armed, &self.expiry);
             nearby_changed = pair.nearby() != was_nearby;
             if ((!was_open && pair.lid_open) || (was_bud_in_case && !pair.bud_in_case))
-                && models::from_model_number(pair.model_number.as_deref()).map(|m| m.single_battery) != Some(true)
+                && !model.single_battery
             {
                 case_opened = pair.address;
             }
@@ -793,15 +793,24 @@ fn csharp_bool(value: bool) -> &'static str {
 
 // Under the lock.
 fn count_and_log(count: &mut i32, window_start: &mut u64, what: &str) {
-    let now = tick_count_ms();
+    if let Some(told) = tally(count, window_start, tick_count_ms()) {
+        log::info("nearby", format!("{told} proximity adverts {what} within {MISS_LOG_INTERVAL_MS} ms"));
+    }
+}
+
+// Counts one; returns the finished window's count when this one arrives after it, so a window never stretches over a
+// quiet gap.
+fn tally(count: &mut i32, window_start: &mut u64, now: u64) -> Option<i32> {
+    let mut told = None;
+    if *count > 0 && now - *window_start >= MISS_LOG_INTERVAL_MS {
+        told = Some(*count);
+        *count = 0;
+    }
     if *count == 0 {
         *window_start = now;
     }
     *count += 1;
-    if now - *window_start >= MISS_LOG_INTERVAL_MS {
-        log::info("nearby", format!("{count} proximity adverts {what} in the last {} ms", now - *window_start));
-        *count = 0;
-    }
+    told
 }
 
 fn resolve(pairs: &[Pair], address: u64) -> Option<u64> {
@@ -941,5 +950,17 @@ mod tests {
         let delays: Vec<u64> = (0..8).map(|n| scan_retry_delay(n).as_secs()).collect();
         assert_eq!(delays, [2, 4, 8, 16, 32, 64, 120, 120]);
         assert_eq!(scan_retry_delay(u32::MAX), SCAN_RETRY_MAX);
+    }
+
+    #[test]
+    fn proximity_log_windows_never_span_a_quiet_gap() {
+        let (mut count, mut start) = (0, 0);
+        assert_eq!(tally(&mut count, &mut start, 1_000), None);
+        assert_eq!(tally(&mut count, &mut start, 5_000), None);
+        // Two hours later: the two of the old window are told, and the new window starts now.
+        assert_eq!(tally(&mut count, &mut start, 7_201_000), Some(2));
+        assert_eq!((count, start), (1, 7_201_000));
+        assert_eq!(tally(&mut count, &mut start, 7_201_000 + MISS_LOG_INTERVAL_MS - 1), None);
+        assert_eq!(tally(&mut count, &mut start, 7_201_000 + MISS_LOG_INTERVAL_MS), Some(2));
     }
 }

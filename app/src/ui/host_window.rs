@@ -3,7 +3,7 @@ use std::{cell::RefCell, collections::HashSet, rc::Rc};
 use windows::{
     Win32::{
         Foundation::*,
-        UI::WindowsAndMessaging::{DestroyWindow, SPI_SETWORKAREA},
+        UI::WindowsAndMessaging::{DestroyWindow, SPI_SETWORKAREA, WM_ENDSESSION},
     },
     core::{PCWSTR, w},
 };
@@ -20,6 +20,7 @@ struct Inner {
     colors_changed: Box<dyn Fn()>,
     display_changed: Box<dyn Fn()>,
     hot_key: Box<dyn Fn(i32)>,
+    end_session: Box<dyn Fn()>,
     registered: RefCell<HashSet<i32>>,
 }
 
@@ -33,12 +34,14 @@ impl HostWindow {
         colors_changed: Box<dyn Fn()>,
         display_changed: Box<dyn Fn()>,
         hot_key: Box<dyn Fn(i32)>,
+        end_session: Box<dyn Fn()>,
     ) -> windows::core::Result<HostWindow> {
         let inner = Rc::new(Inner {
             hwnd: Default::default(),
             colors_changed,
             display_changed,
             hot_key,
+            end_session,
             registered: Default::default(),
         });
         let weak: std::rc::Weak<dyn WindowProc> = Rc::downgrade(&inner) as _;
@@ -110,6 +113,11 @@ impl WindowProc for Inner {
             }
             native_ui::WM_DWM_COLORIZATION_COLOR_CHANGED => (self.colors_changed)(),
             native_ui::WM_HOT_KEY => (self.hot_key)(wparam.0 as i32),
+            // Sign-out, shutdown or an installer's Restart Manager: Windows ends the process once this returns.
+            WM_ENDSESSION if wparam.0 != 0 => {
+                (self.end_session)();
+                return Some(LRESULT(0));
+            }
             _ => {}
         }
         None

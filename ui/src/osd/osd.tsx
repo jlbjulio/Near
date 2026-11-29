@@ -33,6 +33,14 @@ const lines: Line[] = [];
 let seq = 0;
 let holdTimer = 0;
 let leaveTimer = 0;
+// Spoken once the entering card is on screen (osdReady), or at once when the shown card changes.
+let unannounced = '';
+
+const announce = (text: string): void => {
+  if (text) {
+    post({ type: 'announce', value: text });
+  }
+};
 
 const createLine = (): Line => {
   let badge!: HTMLSpanElement;
@@ -119,11 +127,17 @@ const show = (items: OsdItem[]): void => {
       failed ||= item.tone === 'fail';
     }
   }
+  const text = items
+    .map((item) => [item.title, item.detail].filter(Boolean).join(', '))
+    .join('. ');
   if (entering) {
+    unannounced = text;
     setHidden(card, false);
     card.classList.remove('is-entering');
     void card.offsetWidth;
     card.classList.add('is-entering');
+  } else {
+    announce(text);
   }
   holdTimer = setTimeout(
     leave,
@@ -139,6 +153,8 @@ const reportPainted = (): void => {
     if (!sent) {
       sent = true;
       post({ type: 'osdReady' });
+      announce(unannounced);
+      unannounced = '';
     }
   };
   requestAnimationFrame(() => {

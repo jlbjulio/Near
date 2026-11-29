@@ -19,7 +19,7 @@ fn main() {
         env::var("CARGO_PKG_VERSION_PATCH").unwrap()
     );
     let path = |p: &str| root.join(p).display().to_string().replace('\\', "\\\\");
-    std::fs::write(&rc, format!("1 ICON \"{}\"\n1 24 \"{}\"\n1 VERSIONINFO\nFILEVERSION {numeric_version}\nPRODUCTVERSION {numeric_version}\nFILETYPE 1\nBEGIN\n BLOCK \"StringFileInfo\"\n BEGIN\n BLOCK \"040904b0\"\n BEGIN\n VALUE \"FileDescription\", \"Near - AirPods for Windows\"\n VALUE \"ProductName\", \"Near\"\n VALUE \"FileVersion\", \"{version}\"\n VALUE \"ProductVersion\", \"{version}\"\n END\n END\n BLOCK \"VarFileInfo\"\n BEGIN\n VALUE \"Translation\", 0x409, 1200\n END\nEND", path("assets/near.ico"), path("app/app.manifest"))).unwrap();
+    std::fs::write(&rc, format!("1 ICON \"{}\"\n1 24 \"{}\"\n1 VERSIONINFO\nFILEVERSION {numeric_version}\nPRODUCTVERSION {numeric_version}\nFILETYPE 1\nBEGIN\n BLOCK \"StringFileInfo\"\n BEGIN\n BLOCK \"040904b0\"\n BEGIN\n VALUE \"CompanyName\", \"Near\"\n VALUE \"FileDescription\", \"Near - AirPods for Windows\"\n VALUE \"InternalName\", \"Near\"\n VALUE \"LegalCopyright\", \"Copyright (C) Near contributors. GPL-3.0\"\n VALUE \"OriginalFilename\", \"Near.exe\"\n VALUE \"ProductName\", \"Near\"\n VALUE \"FileVersion\", \"{version}\"\n VALUE \"ProductVersion\", \"{version}\"\n END\n END\n BLOCK \"VarFileInfo\"\n BEGIN\n VALUE \"Translation\", 0x409, 1200\n END\nEND", path("assets/near.ico"), path("app/app.manifest"))).unwrap();
     let status = Command::new(rc_exe())
         .arg("/nologo")
         .arg(format!("/fo{}", res.display()))

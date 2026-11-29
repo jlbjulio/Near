@@ -101,6 +101,7 @@ type Settings = {
   pressSpeed: PressSpeed | null;
   holdDuration: HoldDuration | null;
   toneVolume: number | null;
+  adaptiveStrength: number | null;
   hearingAidEnrolled: boolean | null;
   hearingAidEnabled: boolean;
   mediaAssistCalls: boolean | null;
@@ -136,6 +137,16 @@ export type AccentRamp = {
 export type Language = { code: string; originalName: string; engName: string };
 export type MicStatus =
   'notActive' | 'starting' | 'live' | 'problem' | 'unsupported';
+export type MicExtras = {
+  // Windows' mute of Near's mic; null while that mic is not there.
+  micMuted: boolean | null;
+  // By model id: its median frame time measured on this PC, once it ran.
+  frameMs: Record<string, number>;
+  // At or under it a model keeps up with real time.
+  frameBudgetMs: number;
+};
+export type MicTestPhase =
+  'recording' | 'playing' | 'done' | 'noMic' | 'failed';
 export type ToastId =
   | 'noResponse'
   | 'connectFailed'
@@ -150,12 +161,19 @@ export type ToastId =
   | 'serviceDown'
   | 'restartToFinish'
   | 'bluetoothNative'
-  | 'updateCheckFailed';
+  | 'updateCheckFailed'
+  | 'updateDownloadFailed'
+  | 'updateNotGenuine'
+  | 'updateInstallFailed';
 /* `checked` is true once one check has finished; `dismissed` is the version whose update note the user hid. */
 export type UpdateInfo = {
   version: string;
   available: string | null;
-  status: 'idle' | 'checking';
+  status: 'idle' | 'checking' | 'downloading';
+  // Download percent while downloading; 100 while the download is checked.
+  progress: number;
+  // The release has a signed setup Near can install; otherwise "Update now" opens the release page.
+  oneClick: boolean;
   checked: boolean;
   dismissed: string | null;
 };
@@ -173,6 +191,8 @@ type Prefs = {
   theme: Theme;
   useAccent: boolean;
   accent: AccentRamp | null;
+  // Windows' "Always show scrollbars".
+  scrollbars: boolean;
   visible: boolean;
 };
 
@@ -221,6 +241,8 @@ export type HotkeyAction =
   | 'mediaAssist.off'
   | 'connection.on'
   | 'connection.off'
+  | 'micMute.on'
+  | 'micMute.off'
   | 'window.toggle';
 export type HotkeyStatus = 'ok' | 'toggle' | 'conflict' | 'taken' | 'reserved';
 // vk: Windows virtual-key code; mods: Alt 1, Ctrl 2, Shift 4, Win 8. `char` labels layout-dependent punctuation keys.
@@ -244,11 +266,12 @@ export type OsdItem = {
 type CommonMessage =
   | ({ type: 'labels' } & Labels)
   | { type: 'prefs'; startup?: boolean; theme?: Theme; useAccent?: boolean }
-  | { type: 'accent'; accent: AccentRamp | null }
+  | { type: 'accent'; accent: AccentRamp | null; scrollbars: boolean }
   | { type: 'visibility'; visible: boolean };
 
 type MainInit = { type: 'init' } & Labels &
-  Prefs & {
+  Prefs &
+  MicExtras & {
     languages: Language[];
     language: string;
     windowsLanguageName: string;
@@ -289,7 +312,8 @@ export type HostToMain =
       host: HostSettings;
       handsFreeApplying: boolean;
     }
-  | { type: 'mic'; status: MicStatus }
+  | ({ type: 'mic'; status: MicStatus } & MicExtras)
+  | { type: 'micTest'; phase: MicTestPhase }
   | { type: 'micConfig'; config: MicConfig }
   | { type: 'micStage'; slot: MicSlot; id: string | null; state: StageLoad }
   | { type: 'mixer'; mixer: Mixer }
@@ -334,6 +358,7 @@ export type MainToHost =
   | { type: 'setPressSpeed'; value: PressSpeed }
   | { type: 'setHoldDuration'; value: HoldDuration }
   | { type: 'setToneVolume'; value: number }
+  | { type: 'setAdaptiveStrength'; value: number }
   | {
       type: 'setHostSetting';
       id: DeviceId;
@@ -362,8 +387,10 @@ export type MainToHost =
       type:
         | 'openBluetoothSettings'
         | 'retryBluetooth'
+        | 'micTest'
         | 'checkUpdate'
         | 'updateNow'
+        | 'cancelUpdate'
         | 'dismissUpdate'
         | 'openReleaseNotes'
         | 'openAddDevice'
@@ -379,7 +406,9 @@ export type PopupToHost =
   | { type: 'popupConnect'; id: DeviceId }
   | { type: 'popupCancel' }
   | { type: 'popupDismiss'; ids: DeviceId[] }
-  | { type: 'popupSize'; height: number };
+  | { type: 'popupSize'; height: number }
+  // Read out by the host as a UIA notification: this window never has the focus, so its live region is not read.
+  | { type: 'announce'; value: string };
 
 export type HostToOsd =
   | CommonMessage
@@ -393,4 +422,5 @@ export type OsdToHost =
   | { type: 'ready'; page: 'osd' }
   | { type: 'osdSize'; width: number; height: number }
   | { type: 'osdReady' }
-  | { type: 'osdHidden'; value: number };
+  | { type: 'osdHidden'; value: number }
+  | { type: 'announce'; value: string };

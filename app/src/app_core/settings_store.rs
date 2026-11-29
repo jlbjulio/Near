@@ -477,7 +477,6 @@ impl SettingsStore {
     }
 
     /// Near attached or remembered this pair at some time (settings, model or proximity keys stored).
-    #[allow(dead_code)] // Used by ConnectionManager::is_airpods, which main.rs wires.
     pub fn is_known(&self, address: u64) -> bool {
         let data = self.lock();
         data.devices.contains_key(&address) || data.models.contains_key(&address) || data.keys.contains_key(&address)
@@ -1472,6 +1471,9 @@ fn load_pod(value: &Value) -> JResult<PodSettings> {
         tone_volume: init_prop(map, "toneVolume", |v| {
             read_nullable(v, |v| v.as_u64().and_then(|n| u8::try_from(n).ok()).ok_or_else(|| type_error("Byte", v)))
         })?,
+        adaptive_strength: init_prop(map, "adaptiveStrength", |v| {
+            read_nullable(v, |v| v.as_u64().and_then(|n| u8::try_from(n).ok()).ok_or_else(|| type_error("Byte", v)))
+        })?,
         hearing_aid_enrolled: flag("hearingAidEnrolled")?,
         hearing_aid_enabled: init_prop(map, "hearingAidEnabled", read_bool)?,
         media_assist_calls: flag("mediaAssistCalls")?,
@@ -1488,6 +1490,7 @@ fn pod_to_json(pod: &PodSettings) -> Value {
         "pressSpeed": pod.press_speed.map(|s| enum_name(s as u32, PRESS_SPEED_NAMES)),
         "holdDuration": pod.hold_duration.map(|d| enum_name(d as u32, HOLD_DURATION_NAMES)),
         "toneVolume": pod.tone_volume,
+        "adaptiveStrength": pod.adaptive_strength,
         "hearingAidEnrolled": pod.hearing_aid_enrolled,
         "hearingAidEnabled": pod.hearing_aid_enabled,
         "mediaAssistCalls": pod.media_assist_calls,
@@ -1593,16 +1596,16 @@ mod tests {
         let address = 0x1C0E_C2D3_1CAB;
         let remembered = || store.get_capabilities(address) != DeviceCapabilities::NONE;
         store.set_capabilities(address, DeviceCapabilities::LISTENING_MODE).unwrap();
-        assert_eq!(store.set_pairing_date(address, usbip, |_| true).unwrap(), false);
+        assert!(!store.set_pairing_date(address, usbip, |_| true).unwrap());
         // The native radio's older entry after a usbip one: stored, nothing cleared.
-        assert_eq!(store.set_pairing_date(address, native, |_| false).unwrap(), false);
+        assert!(!store.set_pairing_date(address, native, |_| false).unwrap());
         assert!(remembered());
         // A new usbip devnode while the native entry still exists: the stored date stays.
-        assert_eq!(store.set_pairing_date(address, usbip, |d| d == native).unwrap(), false);
+        assert!(!store.set_pairing_date(address, usbip, |d| d == native).unwrap());
         assert_eq!(store.lock().pairing_dates.get(&address), Some(&native));
         assert!(remembered());
         // Removed in Settings (every entry gone) and paired again.
-        assert_eq!(store.set_pairing_date(address, repaired, |_| false).unwrap(), true);
+        assert!(store.set_pairing_date(address, repaired, |_| false).unwrap());
         assert!(!remembered());
         let _ = fs::remove_dir_all(&dir);
     }

@@ -20,33 +20,55 @@ use audio::{
 };
 use nearby::nearby_service::NearbyService;
 use std::sync::Mutex;
-use ui::{localization::Localization, native_ui, tray_app::TrayApp, tray_menu};
+use ui::{localization::Localization, native_ui, quit_event, tray_app::TrayApp, tray_menu};
 use windows::{
     Win32::{
         Foundation::*,
         System::{SystemInformation::*, Threading::*},
         UI::{HiDpi::*, WindowsAndMessaging::*},
     },
-    core::{HSTRING, w},
+    core::{HRESULT, HSTRING, PCWSTR, w},
 };
 
 static ACTIVATION_REQUESTED: Mutex<Vec<Box<dyn Fn() + Send + Sync>>> = Mutex::new(Vec::new());
+static QUIT_REQUESTED: Mutex<Vec<Box<dyn Fn() + Send + Sync>>> = Mutex::new(Vec::new());
 
 /// A second instance asked this one to show itself. Fires on a worker thread.
 pub fn add_activation_requested(handler: Box<dyn Fn() + Send + Sync>) {
     ACTIVATION_REQUESTED.lock().unwrap().push(handler);
 }
 
+/// `Near.exe --quit` asked this instance to exit. Fires once, on a worker thread.
+pub fn add_quit_requested(handler: Box<dyn Fn() + Send + Sync>) {
+    QUIT_REQUESTED.lock().unwrap().push(handler);
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn RegisterApplicationRestart(command_line: PCWSTR, flags: u32) -> HRESULT;
+}
+const RESTART_NO_PATCH: u32 = 2;
+const RESTART_NO_REBOOT: u32 = 8;
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut startup = false;
     for arg in &args {
-        if arg.eq_ignore_ascii_case("--register-startup") {
-            // Setup's "Start Near when I sign in": register and exit at once, no UI.
-            if let Err(e) = startup_registration::set_enabled(true) {
-                log::warn("app", &format!("startup registration not changed: {e}"));
-            }
-            return;
+        if arg.eq_ignore_ascii_case("--quit") {
+            std::process::exit(quit_event::quit_running());
+        }
+        // Setup's "Start Near when I sign in", and its uninstaller: change and exit at once, no UI.
+        let register = arg.eq_ignore_ascii_case("--register-startup");
+        if register || arg.eq_ignore_ascii_case("--unregister-startup") {
+            let code = match startup_registration::set_enabled(register) {
+                Ok(()) => 0,
+                Err(e) => {
+                    log::warn("app", format!("startup registration not changed: {e}"));
+                    1
+                }
+            };
+            log::flush();
+            std::process::exit(code);
         }
         if arg.eq_ignore_ascii_case("--startup") {
             startup = true;
@@ -75,6 +97,12 @@ fn main() {
     };
     close_previous_app();
     startup_registration::take_over_previous();
+    // Created now so a --quit that comes during start-up stays set until the wait below is registered.
+    let quit = quit_event::create().inspect_err(|e| log::warn("app", format!("--quit event not created: {e}"))).ok();
+    // A crash or hang brings Near back (once it ran 60 s). Not after an update, where the setup starts it.
+    if let Err(e) = unsafe { RegisterApplicationRestart(w!("--startup"), RESTART_NO_PATCH | RESTART_NO_REBOOT) }.ok() {
+        log::warn("app", format!("restart after a crash not registered: {e}"));
+    }
     let mut activation_wait = HANDLE::default();
     unsafe {
         let _ = RegisterWaitForSingleObject(
@@ -89,7 +117,7 @@ fn main() {
 
     log::info(
         "app",
-        &format!(
+        format!(
             "start Near {} on Windows {} args=[{}] pid={}",
             env!("CARGO_PKG_VERSION"),
             os_version(),
@@ -100,7 +128,7 @@ fn main() {
     // The Rust side of WinForms' UnhandledException/ThreadException handlers: log, flush, then the default (abort).
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        log::error("app", &format!("unhandled panic: {info}"), None);
+        log::error("app", format!("unhandled panic: {info}"), None);
         log::flush();
         default_hook(info);
     }));
@@ -109,6 +137,8 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     tray_menu::allow_dark_mode();
+    // Before any window: the taskbar and toasts group under this ID.
+    ui::toast_notifications::register();
 
     let Some(locales) = Localization::load() else {
         log::error("app", "no locales found", None);
@@ -118,14 +148,14 @@ fn main() {
         }
         return;
     };
-    log::info("app", &format!("locales loaded: {}", locales.files().map(|(code, _)| code).collect::<Vec<_>>().join(",")));
+    log::info("app", format!("locales loaded: {}", locales.files().map(|(code, _)| code).collect::<Vec<_>>().join(",")));
 
     // WebView2 needs the UI thread in a single-threaded apartment (WinForms' [STAThread] did this).
     if let Err(e) = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) }.ok() {
-        log::error("app", &format!("COM init failed: {e}"), None);
+        log::error("app", format!("COM init failed: {e}"), None);
     }
     if let Err(e) = ui_thread::init() {
-        log::error("app", &format!("UI thread init failed: {e}"), None);
+        log::error("app", format!("UI thread init failed: {e}"), None);
         log::flush();
         return;
     }
@@ -138,7 +168,7 @@ fn main() {
     let _ear_pause = EarPause::new(&connections);
     let routing = AudioRouting::new(&connections);
     let known = connections.clone();
-    let other = OtherHeadphones::new(move |address| known.get_devices().iter().any(|d| d.address == address));
+    let other = OtherHeadphones::new(move |address| known.is_airpods(address));
     let nearby = NearbyService::new(&connections);
     // Opening the case releases a pair the user disconnected while Windows still has its link up.
     let case_connections = connections.clone();
@@ -160,12 +190,30 @@ fn main() {
     connections.start();
     nearby.start();
     other.start();
+    // After TrayApp subscribed to QUIT_REQUESTED.
+    let mut quit_wait = HANDLE::default();
+    if let Some(quit) = quit {
+        unsafe {
+            let _ = RegisterWaitForSingleObject(
+                &mut quit_wait,
+                quit,
+                Some(on_quit_requested),
+                None,
+                INFINITE,
+                WT_EXECUTEDEFAULT | WT_EXECUTEONLYONCE,
+            );
+        }
+    }
     ui_thread::run();
 
     drop(default_output);
     unsafe {
         let _ = UnregisterWait(activation_wait);
         let _ = CloseHandle(activation);
+        if let Some(quit) = quit {
+            let _ = UnregisterWait(quit_wait);
+            let _ = CloseHandle(quit);
+        }
         let _ = CloseHandle(instance);
     }
     log::info("app", "exit");
@@ -175,6 +223,13 @@ fn main() {
 unsafe extern "system" fn on_activation_requested(_context: *mut core::ffi::c_void, _timed_out: bool) {
     log::info("app", "second instance asked to show the window");
     for handler in ACTIVATION_REQUESTED.lock().unwrap().iter() {
+        handler();
+    }
+}
+
+unsafe extern "system" fn on_quit_requested(_context: *mut core::ffi::c_void, _timed_out: bool) {
+    log::info("app", "--quit asked this instance to exit");
+    for handler in QUIT_REQUESTED.lock().unwrap().iter() {
         handler();
     }
 }

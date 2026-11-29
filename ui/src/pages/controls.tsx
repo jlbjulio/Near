@@ -144,6 +144,13 @@ export const createControls = (ctx: Ctx): Page => {
   let tone!: HTMLInputElement;
   let toneValue!: HTMLSpanElement;
   let lastTone: number | null = null;
+  let adaptiveGroup!: HTMLElement;
+  let adaptiveHead!: HTMLDivElement;
+  let adaptiveSlider!: HTMLInputElement;
+  let lastAdaptive: number | null = null;
+  const showAdaptive = (value: string): void => {
+    adaptiveSlider.style.setProperty('--v', `${value}%`);
+  };
 
   const showTone = (value: string): void => {
     tone.style.setProperty(
@@ -217,6 +224,49 @@ export const createControls = (ctx: Ctx): Page => {
           </div>
         </div>
       </section>
+      <section class="n-group" ref={adaptiveGroup}>
+        <h2 class="n-group__title" l:text="nc.adaptive" />
+        <div class="n-list">
+          <div class="n-row n-row--stack">
+            <div class="n-row__head" ref={adaptiveHead}>
+              <div class="n-row__text">
+                <span
+                  class="n-row__title"
+                  id="adaptiveTitle"
+                  l:text="controls.adaptiveStrength"
+                />
+                <span
+                  class="n-row__desc"
+                  l:text="controls.adaptiveStrengthDesc"
+                />
+              </div>
+            </div>
+            <div class="n-slider">
+              <span class="n-slider__end" l:text="controls.adaptiveLess" />
+              <input
+                class="n-slider__input"
+                type="range"
+                min="0"
+                max="100"
+                aria-labelledby="adaptiveTitle"
+                ref={adaptiveSlider}
+                oninput={() => {
+                  showAdaptive(adaptiveSlider.value);
+                }}
+                onchange={() => {
+                  const value = Number(adaptiveSlider.value);
+                  lastAdaptive = value;
+                  if (store.state) {
+                    store.state.adaptiveStrength = value;
+                  }
+                  post({ type: 'setAdaptiveStrength', value });
+                }}
+              />
+              <span class="n-slider__end" l:text="controls.adaptiveMore" />
+            </div>
+          </div>
+        </div>
+      </section>
       <section class="n-group" ref={toneGroup}>
         <h2 class="n-group__title" l:text="controls.soundsTitle" />
         <div class="n-list">
@@ -259,6 +309,8 @@ export const createControls = (ctx: Ctx): Page => {
   stemList.append(...stem.rows);
   const toneBusy = createBusy(tone, [tone]);
   toneHead.append(toneBusy.spin);
+  const adaptiveBusy = createBusy(adaptiveSlider, [adaptiveSlider]);
+  adaptiveHead.append(adaptiveBusy.spin);
 
   const renderStem = (
     modes: StemMode[],
@@ -343,6 +395,17 @@ export const createControls = (ctx: Ctx): Page => {
       duckVersion = labelsVersion;
       duck.value = String(lastDuck);
       showDuck(lastDuck);
+    }
+
+    // Shown once the pair reports a strength (0x2E), not just Adaptive, so the slider never starts at a guess.
+    const strength = st ? st.adaptiveStrength : d.saved.adaptiveStrength;
+    setHidden(adaptiveGroup, !caps.has('adaptive') || strength === null);
+    adaptiveBusy.set(pending, notReady);
+    setDisabled(adaptiveSlider, !st);
+    if (strength !== null && strength !== lastAdaptive) {
+      lastAdaptive = strength;
+      adaptiveSlider.value = String(strength);
+      showAdaptive(adaptiveSlider.value);
     }
 
     setHidden(toneGroup, !caps.has('toneVolume'));

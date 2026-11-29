@@ -167,6 +167,9 @@ struct PendingDisconnect {
     done: Signal,
 }
 
+type SessionListener = dyn Fn(&Arc<AapSession>) + Send + Sync;
+type HandsFreeFailedListener = dyn Fn(u64, &HandsFreeError) + Send + Sync;
+
 pub struct ConnectionManager {
     me: Weak<ConnectionManager>,
     settings: Arc<SettingsStore>,
@@ -183,11 +186,11 @@ pub struct ConnectionManager {
     // Closed session still shown during an automatic re-attach after no initial report; set only under the gate.
     reattaching: Mutex<Option<Arc<AapSession>>>,
     pending_disconnect: Mutex<Option<PendingDisconnect>>,
-    attached: Event<dyn Fn(&Arc<AapSession>) + Send + Sync>,
-    detached: Event<dyn Fn(&Arc<AapSession>) + Send + Sync>,
+    attached: Event<SessionListener>,
+    detached: Event<SessionListener>,
     link_changed: Event<dyn Fn(u64, bool) + Send + Sync>,
     devices_changed: Event<dyn Fn() + Send + Sync>,
-    hands_free_failed: Event<dyn Fn(u64, &HandsFreeError) + Send + Sync>,
+    hands_free_failed: Event<HandsFreeFailedListener>,
     hands_free_changing: Event<dyn Fn(u64, bool) + Send + Sync>,
     hd_voice_changed: Event<dyn Fn(u64, bool) + Send + Sync>,
 }
@@ -267,7 +270,6 @@ impl ConnectionManager {
 
     /// Bluetooth audio at `address` is AirPods Near handles: listed by the service, remembered in settings, or with
     /// Apple's company ID. Stays true while the service's list is briefly empty (re-plug, restart, usbip-missing).
-    #[allow(dead_code)] // For main.rs (OtherHeadphones' is_airpods).
     pub fn is_airpods(&self, address: u64) -> bool {
         self.link.snapshot().iter().any(|d| d.address == address)
             || self.settings.is_known(address)
@@ -445,18 +447,9 @@ impl ConnectionManager {
         }
     }
 
-    /// Mac-like full disconnect of whatever pair is attached; see `disconnect_pair_async`. Blocking.
-    pub fn disconnect_async(&self) -> bool {
-        let done = Signal::new();
-        let result = self.disconnect_core(&done, None);
-        done.try_set_result();
-        result
-    }
-
     /// Mac-like full disconnect of `address`: detaches at once, then asks Windows to drop the audio link, again if it
     /// is still up 3 s later. False when `address` is not the attached pair (checked under the gate, so a switch
     /// meanwhile never disconnects another pair) or both requests failed (the pair is then attached again). Blocking.
-    #[allow(dead_code)] // For tray_app_commands.rs (Disconnect).
     pub fn disconnect_pair_async(&self, address: u64) -> bool {
         let done = Signal::new();
         let result = self.disconnect_core(&done, Some(address));

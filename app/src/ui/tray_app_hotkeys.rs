@@ -52,6 +52,8 @@ struct Outcome {
 // Shows a group's pending item; the continuation gets the group's outcome.
 type Pending = Rc<dyn Fn(OsdItem)>;
 type Then = Box<dyn FnOnce(Outcome)>;
+// Ends a host setting change: success, else the failure text's key.
+type Finish = Box<dyn FnOnce(bool, &str)>;
 
 // One press: its groups still to run, the notification items so far and the sound of the first group.
 struct HotkeyRun {
@@ -158,6 +160,7 @@ impl TrayApp {
         match setting.as_str() {
             "noise" => self.noise_async(&group[0], pending, then),
             "mic" => self.mic_async(&group[0], pending, then),
+            "micMute" => self.mic_mute_async(&group, pending, then),
             "connection" => self.connection_async(&group, pending, then),
             _ => self.toggle_async(&setting, &group, pending, then),
         }
@@ -289,6 +292,36 @@ impl TrayApp {
         );
     }
 
+    // Mute: Windows' mute of Near's mic endpoint, so it holds for every app and shows in the Sound settings. One
+    // hotkey for both switches between them.
+    fn mic_mute_async(self: &Rc<Self>, group: &[String], pending: Pending, then: Then) {
+        let title = self.text("mic.title");
+        let Some(was) = self.mic_mute.muted() else {
+            return then(fail(title, self.text("osd.noMic")));
+        };
+        let mute = if group.len() == 2 { !was } else { group[0] == "micMute.on" };
+        let done = OsdItem {
+            icon: if mute { "mic-off" } else { "mic-standard" },
+            title: title.clone(),
+            detail: self.text(if mute { "osd.muted" } else { "osd.unmuted" }),
+            tone: if mute { "off" } else { "on" },
+        };
+        pending(pending_of(&done));
+        let mic_mute = self.mic_mute.clone();
+        let app = self.clone();
+        super::tray_app::off_ui(
+            move || mic_mute.set(Some(mute)),
+            move |result| match result {
+                Ok(Some(_)) => then(Outcome { item: done, cue: Some(if mute { Cue::Off } else { Cue::On }) }),
+                Ok(None) => then(fail(title, app.text("osd.noMic"))),
+                Err(e) => {
+                    log::warn("hotkeys", format!("mic mute not set: error 0x{:08X}", e.code().0));
+                    then(fail(title, app.text("osd.micMuteFailed")))
+                }
+            },
+        );
+    }
+
     fn mic_name(&self, mode: MicMode) -> String {
         self.text(&format!("mic.{}", MessageWriter::camel(mode)))
     }
@@ -365,10 +398,10 @@ impl TrayApp {
         }
         pending(pending_of(&done));
         let app = self.clone();
-        let finish: Box<dyn FnOnce(bool, &str)> = Box::new(move |ok, failure| {
+        let finish: Finish = Box::new(move |ok, failure| {
             then(if ok { Outcome { item: done, cue: Some(if on { Cue::On } else { Cue::Off }) } } else { fail(title, app.text(failure)) })
         });
-        let host_change = |change: HostChange, failure: &'static str, finish: Box<dyn FnOnce(bool, &str)>| {
+        let host_change = |change: HostChange, failure: &'static str, finish: Finish| {
             let app = self.clone();
             self.apply_host_settings_async(
                 address,
@@ -661,6 +694,11 @@ impl TrayApp {
                 self.post_visibility(pane, true);
             }
             "osdHidden" if as_i32(&m.value) == Some(self.osd_seq.get()) => self.hide_osd(),
+            "announce" => {
+                if let (Some(osd), Some(text)) = (self.osd.borrow().as_ref(), m.value.as_str()) {
+                    crate::ui::uia::announce(osd.handle(), text);
+                }
+            }
             _ => {}
         }
     }
