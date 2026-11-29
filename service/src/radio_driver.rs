@@ -272,40 +272,22 @@ fn open_or_none(path: &str) -> Option<RegKey> {
     RegKey::open(path).ok().flatten()
 }
 
-// --- OrdinalIgnoreCase ------------------------------------------------------------------------------------------------
-
-fn fold(c: char) -> char {
-    let mut upper = c.to_uppercase();
-    match (upper.next(), upper.next()) {
-        (Some(u), None) => u,
-        _ => c,
-    }
-}
-
-fn folded(s: &str) -> Vec<char> {
-    s.chars().map(fold).collect()
-}
+// --- Case-insensitive matching (device ids, services and GUIDs are ASCII) ----------------------------------------------
 
 fn eq_ci(a: &str, b: &str) -> bool {
-    folded(a) == folded(b)
+    a.eq_ignore_ascii_case(b)
 }
 
 fn starts_with_ci(s: &str, prefix: &str) -> bool {
-    folded(s).starts_with(&folded(prefix))
+    s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
 }
 
-// Char index of the first match, as String.IndexOf(OrdinalIgnoreCase) for these ASCII ids.
+// Byte index of the first match.
 fn find_ci(s: &str, needle: &str) -> Option<usize> {
-    let hay = folded(s);
-    let needle = folded(needle);
     if needle.is_empty() {
         return Some(0);
     }
-    hay.windows(needle.len()).position(|w| w == needle.as_slice())
-}
-
-fn char_prefix(s: &str, chars: usize) -> String {
-    s.chars().take(chars).collect()
+    s.as_bytes().windows(needle.len()).position(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
 // --- Stored state -----------------------------------------------------------------------------------------------------
@@ -349,6 +331,8 @@ pub fn bound_to_win_usb(instance_id: &str) -> bool {
 
 // WinUSB interface for a combined device's function, as the hub publishes USB_DEVICE_INTERFACE only for whole devices.
 const FUNCTION_INTERFACE: &str = "{7b3c9a52-6e1d-4f0b-9c2a-5d8e1f4a6b37}";
+const FUNCTION_INTERFACE_GUID: GUID = GUID::from_u128(0x7b3c9a52_6e1d_4f0b_9c2a_5d8e1f4a6b37);
+const USB_DEVICE_INTERFACE_GUID: GUID = GUID::from_u128(0xa5dcbf10_6530_11d2_901f_00c04fb951ed);
 
 /// WinUSB device path of a USB device instance (or of a combined device's function).
 pub fn device_path(instance_id: &str) -> String {
@@ -397,6 +381,28 @@ pub fn is_on_win_usb(instance_id: &str) -> bool {
 /// New driver installed but not running (DN_NEED_RESTART), as something still has the adapter open.
 pub fn needs_restart(instance_id: &str) -> bool {
     locate(instance_id, 0).and_then(status).is_some_and(|(status, _)| status & 0x0000_0100 /* DN_NEED_RESTART */ != 0)
+}
+
+/// Present, but its driver is not started or waits for a restart: its device interface will not appear on its own.
+pub fn not_started(instance_id: &str) -> bool {
+    const DN_STARTED: u32 = 0x8;
+    const DN_NEED_RESTART: u32 = 0x100;
+    locate(instance_id, 0).and_then(status).is_some_and(|(s, _)| s & DN_STARTED == 0 || s & DN_NEED_RESTART != 0)
+}
+
+/// The class of the WinUSB device interface `device_path` opens.
+pub fn win_usb_interface_class(instance_id: &str) -> GUID {
+    if is_function(instance_id) { FUNCTION_INTERFACE_GUID } else { USB_DEVICE_INTERFACE_GUID }
+}
+
+/// The adapter's WinUSB device interface exists, so it can be opened.
+pub fn has_win_usb_interface(instance_id: &str) -> bool {
+    !get_interfaces(&win_usb_interface_class(instance_id), Some(instance_id)).is_empty()
+}
+
+/// Some device has an interface of `class`.
+pub fn interface_present(class: &GUID) -> bool {
+    !get_interfaces(class, None).is_empty()
 }
 
 /// The instance's devnode status flags and problem code, for logs.
@@ -537,20 +543,74 @@ pub fn cycle_port(instance_id: &str) -> bool {
 /// the same name exists. `audio_only` keeps device, HID and LE nodes, whose removal can unpair them. Present nodes are
 /// never touched; returns how many were removed.
 pub fn forget_hidden_subtree(instance_id: &str, include_root: bool, audio_only: bool) -> i32 {
-    let Some(root) = open_or_none(ENUM_KEY) else { return 0 };
-    // Every device instance id, once: children are found through their parent's ParentIdPrefix.
-    let mut all: Vec<String> = Vec::new();
-    for enumerator in root.subkey_names().unwrap_or_default() {
-        let Some(e) = root.open_subkey(&enumerator, false).ok().flatten() else { continue };
-        for device in e.subkey_names().unwrap_or_default() {
-            let Some(d) = e.open_subkey(&device, false).ok().flatten() else { continue };
-            for instance in d.subkey_names().unwrap_or_default() {
-                all.push(format!(r"{enumerator}\{device}\{instance}"));
+    EnumIndex::read().map_or(0, |index| index.forget_hidden_subtree(instance_id, include_root, audio_only))
+}
+
+/// Every device instance id under Enum, read once for several `forget_hidden_subtree` calls (the walk takes ~80 ms).
+/// Sorted by instance name, so a node's children (the instances whose name starts with its ParentIdPrefix) are one run.
+pub struct EnumIndex {
+    root: RegKey,
+    // (instance name in upper case, instance id)
+    instances: Vec<(String, String)>,
+}
+
+impl EnumIndex {
+    pub fn read() -> Option<EnumIndex> {
+        let root = open_or_none(ENUM_KEY)?;
+        let mut all: Vec<String> = Vec::new();
+        for enumerator in root.subkey_names().unwrap_or_default() {
+            let Some(e) = root.open_subkey(&enumerator, false).ok().flatten() else { continue };
+            for device in e.subkey_names().unwrap_or_default() {
+                let Some(d) = e.open_subkey(&device, false).ok().flatten() else { continue };
+                for instance in d.subkey_names().unwrap_or_default() {
+                    all.push(format!(r"{enumerator}\{device}\{instance}"));
+                }
+            }
+        }
+        Some(EnumIndex { root, instances: index_instances(all) })
+    }
+
+    /// As `forget_hidden_subtree`, on this index.
+    pub fn forget_hidden_subtree(&self, instance_id: &str, include_root: bool, audio_only: bool) -> i32 {
+        let mut found: Vec<String> = Vec::new();
+        self.collect(instance_id, !audio_only, &mut found);
+        forget_found(found, instance_id, include_root)
+    }
+
+    // Children first, so a parent is removed after its subtree; `take` marks a subtree to forget.
+    fn collect(&self, id: &str, take: bool, found: &mut Vec<String>) {
+        let Some(key) = self.root.open_subkey(id, false).ok().flatten() else { return };
+        let Some(prefix) = key.value("ParentIdPrefix").ok().flatten().and_then(|v| v.as_string().map(str::to_string))
+        else {
+            return;
+        };
+        for child in children(&self.instances, &prefix) {
+            let take_child = take || is_audio_profile(child);
+            self.collect(child, take_child, found);
+            if take_child {
+                found.push(child.to_string());
             }
         }
     }
-    let mut found: Vec<String> = Vec::new();
-    collect(&root, &all, instance_id, !audio_only, &mut found);
+}
+
+fn index_instances(all: Vec<String>) -> Vec<(String, String)> {
+    let mut instances: Vec<(String, String)> = all
+        .into_iter()
+        .map(|id| (id.rsplit('\\').next().unwrap_or_default().to_ascii_uppercase(), id))
+        .collect();
+    instances.sort_unstable();
+    instances
+}
+
+// The instances whose name starts with "<prefix>&".
+fn children<'a>(instances: &'a [(String, String)], prefix: &str) -> impl Iterator<Item = &'a str> {
+    let prefix = format!("{}&", prefix.to_ascii_uppercase());
+    let start = instances.partition_point(|(name, _)| name.as_str() < prefix.as_str());
+    instances[start..].iter().take_while(move |(name, _)| name.starts_with(&prefix)).map(|(_, id)| id.as_str())
+}
+
+fn forget_found(mut found: Vec<String>, instance_id: &str, include_root: bool) -> i32 {
     if include_root {
         found.push(instance_id.to_string());
     }
@@ -565,26 +625,6 @@ pub fn forget_hidden_subtree(instance_id: &str, include_root: bool, audio_only: 
         }
     }
     removed
-}
-
-// Children first, so a parent is removed after its subtree; `take` marks a subtree to forget.
-fn collect(root: &RegKey, all: &[String], id: &str, take: bool, found: &mut Vec<String>) {
-    let Some(key) = root.open_subkey(id, false).ok().flatten() else { return };
-    let Some(prefix) = key.value("ParentIdPrefix").ok().flatten().and_then(|v| v.as_string().map(str::to_string))
-    else {
-        return;
-    };
-    let prefix = format!("{prefix}&");
-    for child in all {
-        let name = child.rfind('\\').map_or(child.as_str(), |i| &child[i + 1..]);
-        if starts_with_ci(name, &prefix) {
-            let take_child = take || is_audio_profile(child);
-            collect(root, all, child, take_child, found);
-            if take_child {
-                found.push(child.clone());
-            }
-        }
-    }
 }
 
 const PAIRED_DEVICES_KEY: &str = r"SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices";
@@ -631,7 +671,7 @@ fn le_device_id(name: &str) -> Option<LeDeviceId> {
     for (t, &c) in TEMPLATE.chars().zip(tail) {
         let ok = match t {
             '#' => c.is_ascii_hexdigit(),
-            _ => fold(t) == fold(c),
+            _ => t.eq_ignore_ascii_case(&c),
         };
         if !ok {
             return None;
@@ -764,6 +804,41 @@ unsafe extern "system" fn on_instance_notify(
     0
 }
 
+type OnArrival = Box<dyn Fn() + Send + Sync>;
+
+/// Calls `on_arrival` (on Windows' notification thread: it must return at once) whenever a device interface of `class`
+/// arrives. A watch that failed to register never calls: callers also check the state themselves.
+pub fn watch_interface_arrival(class: GUID, on_arrival: impl Fn() + Send + Sync + 'static) -> Watch {
+    // FilterType 0 = DEVICEINTERFACE, with the class in the union.
+    let filter = CM_NOTIFY_FILTER {
+        cbSize: size_of::<CM_NOTIFY_FILTER>() as u32,
+        FilterType: CM_NOTIFY_FILTER_TYPE(0),
+        u: CM_NOTIFY_FILTER_0 { DeviceInterface: CM_NOTIFY_FILTER_0_0 { ClassGuid: class } },
+        ..Default::default()
+    };
+    let context: Box<OnArrival> = Box::new(Box::new(on_arrival));
+    let (watch, cr) = register(&filter, context, Some(on_interface_notify));
+    if cr != 0 {
+        log::warn("radio", format!("device interface {class:?} not watched: CONFIGRET {cr}"));
+        watch.dispose();
+    }
+    watch
+}
+
+unsafe extern "system" fn on_interface_notify(
+    _notify: HCMNOTIFICATION,
+    context: *const c_void,
+    action: CM_NOTIFY_ACTION,
+    _data: *const CM_NOTIFY_EVENT_DATA,
+    _size: u32,
+) -> u32 {
+    // CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL.
+    if action.0 == 0 {
+        (unsafe { &*(context as *const OnArrival) })();
+    }
+    0
+}
+
 // Classic Bluetooth audio profiles: Windows creates one node per profile of a paired device,
 // BTHENUM\{<16-bit UUID>-0000-1000-8000-00805f9b34fb}_..., and the audio endpoints below them.
 const AUDIO_PROFILES: [&str; 10] = [
@@ -788,7 +863,7 @@ pub fn other_instances(instance_id: &str) -> Vec<String> {
     let Some(slash) = instance_id.rfind('\\') else { return ids };
     let mut device = instance_id[..slash].to_string();
     if let Some(function) = find_ci(&device, "&MI_") {
-        device = char_prefix(&device, function);
+        device.truncate(function);
     }
     let Some(key) = open_or_none(&format!(r"{ENUM_KEY}\{device}")) else { return ids };
     for instance in key.subkey_names().unwrap_or_default() {

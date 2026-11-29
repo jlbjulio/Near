@@ -22,7 +22,7 @@ use crate::{
     log, radio_driver,
     urb::IsoResult,
     usb_ip,
-    win_usb::IsoPipe,
+    win_usb::{self, IsoPipe},
 };
 
 pub const VID: u16 = 0x1209;
@@ -488,9 +488,9 @@ fn wait_until(due: Instant) {
         if left.is_zero() {
             return;
         }
-        // With 1 ms timer resolution, sleeping the last millisecond overshoots by under 1 ms, which the host's request
-        // queue absorbs; spinning would cost CPU.
-        thread::sleep(Duration::from_millis((left.as_millis() as u64).max(1)));
+        // A high-resolution timer overshoots the last millisecond by under 1 ms, which the host's request queue absorbs;
+        // spinning would cost CPU.
+        win_usb::sleep_precise(Duration::from_millis((left.as_millis() as u64).max(1)));
     }
 }
 

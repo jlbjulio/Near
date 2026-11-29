@@ -205,11 +205,9 @@ impl Pipe {
         self.io(&event, true, deadline, |ov| unsafe { WriteFile(self.handle, Some(message), None, Some(ov)) }).map(|_| ())
     }
 
-    // Only the active console session's apps may drive the service: other users' and remote sessions are refused.
-    fn client_in_console_session(&self) -> bool {
+    fn client_session(&self) -> Option<u32> {
         let mut session = 0u32;
-        let client = unsafe { GetNamedPipeClientSessionId(self.handle, &mut session) }.ok().map(|_| session);
-        console_session_allows(client, unsafe { WTSGetActiveConsoleSessionId() })
+        unsafe { GetNamedPipeClientSessionId(self.handle, &mut session) }.ok().map(|_| session)
     }
 
     /// Ends pending and later I/O; the handle closes when the last holder drops the pipe.
@@ -228,8 +226,36 @@ impl Drop for Pipe {
 
 type Serve = Arc<dyn Fn(&Arc<Pipe>) -> io::Result<()> + Send + Sync>;
 
+// The AAP and mic clients being served, with their session: a switch to another user ends them (the mic pipe has a
+// single instance, and the AirPods' channel belongs to the user at the console).
+static CONSOLE_CLIENTS: Mutex<Vec<(Weak<Pipe>, u32)>> = Mutex::new(Vec::new());
+
+/// After a session change (Fast User Switching, sign-out, console disconnect): ends the AAP and mic clients that are no
+/// longer in the active console session.
+pub fn close_outside_console() {
+    let closed = close_outside(unsafe { WTSGetActiveConsoleSessionId() });
+    if closed > 0 {
+        log::info("pipe", format!("the console moved to another session: closed {closed} AAP and mic clients"));
+    }
+}
+
+fn close_outside(console: u32) -> usize {
+    let mut closed = 0;
+    lock(&CONSOLE_CLIENTS).retain(|(pipe, session)| {
+        let Some(pipe) = pipe.upgrade() else { return false };
+        if console_session_allows(Some(*session), console) {
+            return true;
+        }
+        pipe.close();
+        closed += 1;
+        false
+    });
+    closed
+}
+
 /// Accepts clients until `stop` on a thread of its own; `out_buffer` is what a write may queue before it waits.
-fn accept(name: &'static str, max_instances: u32, serve: Serve, stop: &Arc<Cancel>, out_buffer: u32) {
+/// `console_bound`: the client is closed when the console moves to another session.
+fn accept(name: &'static str, max_instances: u32, serve: Serve, stop: &Arc<Cancel>, out_buffer: u32, console_bound: bool) {
     let stop = stop.clone();
     let accept = move || {
         while !stop.is_cancelled() {
@@ -258,9 +284,17 @@ fn accept(name: &'static str, max_instances: u32, serve: Serve, stop: &Arc<Cance
                 }
                 continue;
             }
-            if !pipe.client_in_console_session() {
+            // Only the active console session's apps may drive the service: other users' and remote sessions are
+            // refused.
+            let session = pipe.client_session();
+            if !console_session_allows(session, unsafe { WTSGetActiveConsoleSessionId() }) {
                 log::info("pipe", format!("{name}: client outside the console session refused"));
                 continue;
+            }
+            if console_bound && let Some(session) = session {
+                let mut clients = lock(&CONSOLE_CLIENTS);
+                clients.retain(|(p, _)| p.strong_count() > 0);
+                clients.push((Arc::downgrade(&pipe), session));
             }
             let serve = serve.clone();
             let spawned = thread::Builder::new().name(format!("pipe {name}")).spawn(move || {
@@ -299,7 +333,7 @@ impl AapPipeServer {
     // channel's bounded mic queue drops instead of the pipe holding seconds of audio (see AapChannel::deliver).
     pub(crate) fn run(self: &Arc<Self>, stop: &Arc<Cancel>) {
         let me = self.clone();
-        accept(protocol::AAP_PIPE, PIPE_UNLIMITED_INSTANCES, Arc::new(move |p| me.serve(p)), stop, 4096);
+        accept(protocol::AAP_PIPE, PIPE_UNLIMITED_INSTANCES, Arc::new(move |p| me.serve(p)), stop, 4096, true);
     }
 
     fn serve(&self, pipe: &Arc<Pipe>) -> io::Result<()> {
@@ -419,7 +453,7 @@ impl MicPipeServer {
 
     pub(crate) fn run(self: &Arc<Self>, stop: &Arc<Cancel>) {
         let me = self.clone();
-        accept(protocol::MIC_PIPE, 1, Arc::new(move |p| me.serve(p)), stop, IN_BUFFER);
+        accept(protocol::MIC_PIPE, 1, Arc::new(move |p| me.serve(p)), stop, IN_BUFFER, true);
     }
 
     /// Tells the connected app whether an app records from the mic.
@@ -481,7 +515,7 @@ impl StatusPipeServer {
 
     pub(crate) fn run(self: &Arc<Self>, stop: &Arc<Cancel>) {
         let me = self.clone();
-        accept(protocol::STATUS_PIPE, PIPE_UNLIMITED_INSTANCES, Arc::new(move |p| me.serve(p)), stop, IN_BUFFER);
+        accept(protocol::STATUS_PIPE, PIPE_UNLIMITED_INSTANCES, Arc::new(move |p| me.serve(p)), stop, IN_BUFFER, false);
     }
 
     pub fn broadcast(&self, state: ServiceState, detail: &str) {
@@ -551,5 +585,21 @@ mod tests {
         assert!(!console_session_allows(Some(2), 1));
         assert!(!console_session_allows(None, 1));
         assert!(!console_session_allows(Some(u32::MAX), u32::MAX));
+    }
+
+    #[test]
+    fn a_session_switch_closes_the_other_sessions_clients() {
+        let stop = Cancel::new();
+        let pipe = |n: u32| {
+            Arc::new(Pipe::create(&format!("Near.Test.{}.{n}", std::process::id()), 1, 512, stop.clone()).unwrap())
+        };
+        let (old, current) = (pipe(1), pipe(2));
+        lock(&CONSOLE_CLIENTS).extend([(Arc::downgrade(&old), 7), (Arc::downgrade(&current), 8)]);
+        assert_eq!(close_outside(8), 1);
+        assert!(old.closed.is_set());
+        assert!(!current.closed.is_set());
+        // No session at the console (mid-switch): every client goes.
+        assert_eq!(close_outside(u32::MAX), 1);
+        assert!(current.closed.is_set());
     }
 }

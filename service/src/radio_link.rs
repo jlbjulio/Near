@@ -50,6 +50,34 @@ const CVSD_LEAD_PACKETS: i32 = 4;
 // Failed IN URBs in a row after which the voice stream gives up.
 const MAX_VOICE_FAILURES: i32 = 20;
 
+// Distinct vendor writes logged per session; a driver writing many registers would otherwise fill the log.
+const MAX_LOGGED_VENDOR_WRITES: usize = 64;
+
+#[derive(Debug, PartialEq)]
+enum VendorAction {
+    AnswerWrite,
+    RewriteRead,
+    Forward,
+}
+
+/// What happens to a control request. Vendor writes (any vendor OUT: recipient, request, length or wIndex aside) never
+/// reach the chip and are answered as done: sent to it, a MediaTek register write (0x42/0x02, address 0x70002610 in
+/// wValue:wIndex) hung the adapter until it fell off USB. Vendor reads go to the chip; MediaTek's register read over the
+/// USB hardware path (0xC2/0x01 to an endpoint that does not exist, which WinUSB refuses for most addresses) becomes the
+/// plain register read 0xC0/0x63 of the same address.
+fn vendor_action(rt: u8, req: u8, length: u32, index_is_endpoint: bool) -> VendorAction {
+    if rt & 0x60 != 0x40 {
+        return VendorAction::Forward;
+    }
+    if rt & 0x80 == 0 {
+        return VendorAction::AnswerWrite;
+    }
+    if rt == 0xC2 && req == 0x01 && length == 4 && !index_is_endpoint {
+        return VendorAction::RewriteRead;
+    }
+    VendorAction::Forward
+}
+
 /// Milliseconds since boot.
 fn tick_count64() -> i64 {
     unsafe { GetTickCount64() as i64 }
@@ -264,6 +292,8 @@ pub struct RadioLink {
     configured_at: AtomicI64,
     // MediaTek register reads were answered in place (logged once).
     uhw_logged: AtomicBool,
+    // Vendor writes answered in place, by setup packet (each logged once).
+    vendor_writes_logged: Mutex<HashSet<u64>>,
     reset_requested: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
     // Windows' HCI commands that arrived, and those the control worker got to (sent or cancelled).
     commands_arrived: AtomicI64,
@@ -295,6 +325,7 @@ impl RadioLink {
             lost: AtomicBool::new(false),
             configured_at: AtomicI64::new(0),
             uhw_logged: AtomicBool::new(false),
+            vendor_writes_logged: Mutex::new(HashSet::new()),
             reset_requested: Mutex::new(Vec::new()),
             commands_arrived: AtomicI64::new(0),
             commands_run: AtomicI64::new(0),
@@ -865,22 +896,28 @@ impl RadioLink {
         }
         let mut setup = u64::from_le_bytes(sp.try_into().unwrap());
         let mut buffer = if u.is_in { vec![0u8; u.length as usize] } else { u.data[8..].to_vec() };
-        if u.length == 4
-            && rt == (if u.is_in { 0xC2 } else { 0x42 })
-            && req == (if u.is_in { 0x01 } else { 0x02 })
-            && self.device.try_get_pipe_interface(index as u8).is_none()
-        {
-            // MediaTek register read/write over the USB hardware path (address in wValue:wIndex), sent to an endpoint
-            // that does not exist, which WinUSB refuses for most addresses. Writes are answered without reaching the
-            // chip: sent to it (reserved recipient 0x5E), the write to 0x70002610 hung the adapter until it fell off
-            // USB. Reads use the plain register read of the same address.
-            if !u.is_in {
-                return (0, u.length, Vec::new());
+        match vendor_action(rt, req, u.length, self.device.try_get_pipe_interface(index as u8).is_some()) {
+            VendorAction::AnswerWrite => {
+                let mut logged = self.vendor_writes_logged.lock().unwrap();
+                if logged.len() < MAX_LOGGED_VENDOR_WRITES && logged.insert(setup) {
+                    log::info(
+                        "radio",
+                        format!(
+                            "vendor write rt=0x{rt:02X} req=0x{req:02X} v=0x{value:04X} i=0x{index:04X} length {} \
+                             answered without reaching the adapter",
+                            u.length
+                        ),
+                    );
+                }
+                return (0, if u.is_in { 0 } else { u.length }, Vec::new());
             }
-            if !self.uhw_logged.swap(true, Ordering::SeqCst) {
-                log::info("radio", "MediaTek register reads use 0x63");
+            VendorAction::RewriteRead => {
+                if !self.uhw_logged.swap(true, Ordering::SeqCst) {
+                    log::info("radio", "MediaTek register reads use 0x63");
+                }
+                setup = (setup & !0xFFFFu64) | 0x63C0;
             }
-            setup = (setup & !0xFFFFu64) | 0x63C0;
+            VendorAction::Forward => {}
         }
         let (e, got) = self.device.control(setup, &mut buffer);
         if e != 0 && rt == 0x80 && req == 0x06 && value == 0x0300 {
@@ -1484,4 +1521,40 @@ fn add_cvsd_lead(downlink: &mut Vec<u8>, handle: i32) {
         lead[at + 2] = CVSD_PACKET_BYTES;
     }
     downlink.splice(0..0, lead);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vendor_writes_never_reach_the_chip() {
+        // MediaTek register writes, also to an address whose low byte matches an endpoint (0x82).
+        assert_eq!(vendor_action(0x42, 0x02, 4, false), VendorAction::AnswerWrite);
+        assert_eq!(vendor_action(0x42, 0x02, 4, true), VendorAction::AnswerWrite);
+        // Device and interface recipients, other requests and lengths.
+        assert_eq!(vendor_action(0x40, 0x01, 4, false), VendorAction::AnswerWrite);
+        assert_eq!(vendor_action(0x41, 0x02, 0, false), VendorAction::AnswerWrite);
+        assert_eq!(vendor_action(0x42, 0x02, 8, false), VendorAction::AnswerWrite);
+        assert_eq!(vendor_action(0x43, 0x7F, 255, true), VendorAction::AnswerWrite);
+    }
+
+    #[test]
+    fn vendor_reads_are_forwarded() {
+        assert_eq!(vendor_action(0xC2, 0x01, 4, false), VendorAction::RewriteRead);
+        // To a real endpoint, or of another length: forwarded as they are.
+        assert_eq!(vendor_action(0xC2, 0x01, 4, true), VendorAction::Forward);
+        assert_eq!(vendor_action(0xC2, 0x01, 8, false), VendorAction::Forward);
+        assert_eq!(vendor_action(0xC0, 0x01, 64, false), VendorAction::Forward);
+        assert_eq!(vendor_action(0xC0, 0x63, 4, false), VendorAction::Forward);
+    }
+
+    #[test]
+    fn standard_and_class_requests_are_not_vendor() {
+        // HCI commands (class, interface) and standard requests.
+        assert_eq!(vendor_action(0x20, 0x00, 7, false), VendorAction::Forward);
+        assert_eq!(vendor_action(0x21, 0x00, 7, false), VendorAction::Forward);
+        assert_eq!(vendor_action(0x00, 0x09, 0, false), VendorAction::Forward);
+        assert_eq!(vendor_action(0x80, 0x06, 18, false), VendorAction::Forward);
+    }
 }

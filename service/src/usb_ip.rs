@@ -9,7 +9,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, AtomicI32, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -17,14 +17,34 @@ use std::{
 
 use windows::Win32::{
     Foundation::{HANDLE, WAIT_OBJECT_0},
-    NetworkManagement::IpHelper::{GetExtendedTcpTable, TCP_TABLE_OWNER_PID_CONNECTIONS},
+    NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, TCP_TABLE_CLASS, TCP_TABLE_OWNER_PID_CONNECTIONS, TCP_TABLE_OWNER_PID_LISTENER,
+    },
     System::{
         SystemInformation::GetSystemDirectoryW,
         Threading::{CREATE_NO_WINDOW, WaitForSingleObject},
     },
 };
 
-use crate::{log, urb::IsoResult};
+use windows::core::GUID;
+
+use crate::{log, radio_driver, urb::IsoResult};
+
+/// usbip-win2's virtual host controller device interface (GUID_DEVINTERFACE_VHCI in its sources).
+pub const VHCI_INTERFACE: GUID = GUID::from_u128(0xb4030c06_dc5f_4fcc_87eb_e5515a0935c0);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Readiness {
+    Ready,
+    /// Installed, but its driver is not loaded yet: Windows must restart.
+    NeedsRestart,
+    Missing,
+}
+
+// Handshakes running at once; usbip-win2 makes one per attach.
+const MAX_HANDSHAKES: usize = 8;
+// At most one refusal line per minute, with the number left out.
+const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
 pub const CMD_SUBMIT: u32 = 1;
 pub const CMD_UNLINK: u32 = 2;
@@ -279,6 +299,8 @@ impl Armed {
 struct Shared {
     port: u16,
     armed: Mutex<HashMap<String, Arc<Armed>>>,
+    handshakes: AtomicUsize,
+    refusals: Mutex<RefusalLog>,
 }
 
 /// USB/IP server on 127.0.0.1 (random port) for usbip-win2's virtual host controller. An import is accepted only while
@@ -295,7 +317,12 @@ impl UsbIpServer {
         let port = listener.local_addr()?.port();
         log::info("usbip", format!("listening on 127.0.0.1:{port}"));
         let accepting = listener.try_clone()?;
-        let shared = Arc::new(Shared { port, armed: Mutex::new(HashMap::new()) });
+        let shared = Arc::new(Shared {
+            port,
+            armed: Mutex::new(HashMap::new()),
+            handshakes: AtomicUsize::new(0),
+            refusals: Mutex::new(RefusalLog::default()),
+        });
         let stop = Arc::new(AtomicBool::new(false));
         {
             let (shared, stop) = (shared.clone(), stop.clone());
@@ -308,8 +335,32 @@ impl UsbIpServer {
         self.shared.port as i32
     }
 
-    pub fn client_installed() -> bool {
-        usbip_exe().is_file()
+    /// Whether usbip-win2 can attach: its tools are installed and its virtual host controller (VHCI) is running, which
+    /// after an install or update of its driver needs a restart.
+    pub fn readiness() -> Readiness {
+        if !usbip_exe().is_file() {
+            Readiness::Missing
+        } else if radio_driver::interface_present(&VHCI_INTERFACE) {
+            Readiness::Ready
+        } else {
+            Readiness::NeedsRestart
+        }
+    }
+
+    /// Unplugs usbip-win2 imports from 127.0.0.1 that nothing serves any more (left by a service that ended without
+    /// detaching): they would keep reconnecting, and one with a reused bus id could take a new attach.
+    pub fn detach_stale() {
+        let Some(text) = run(&usbip_exe(), "list imported devices", &["port"]) else { return };
+        let listening = listening_ports();
+        for port in stale_imports(&text, |p| listening.contains(&p)) {
+            UsbIpServer::detach(port);
+        }
+    }
+
+    // usbip-win2's port of the import of `bus_id` from this server, from "usbip port" (0 when not found).
+    fn find_import(&self, bus_id: &str) -> i32 {
+        run(&usbip_exe(), &format!("find the port of {bus_id}"), &["port"])
+            .map_or(0, |text| import_port(&text, self.shared.port, bus_id))
     }
 
     /// Turns usbip-win2's shutdown task off or back on. Even if the restart is cancelled, it closes the connections but
@@ -362,7 +413,7 @@ impl UsbIpServer {
     fn attach_armed(&self, bus_id: &str, armed: &Armed, cancel: &AtomicBool) -> io::Result<(TcpStream, i32)> {
         let port = self.port().to_string();
         let mut p = Command::new(usbip_exe())
-            .args(["-t", &port, "attach", "-r", "127.0.0.1", "-b", bus_id, "--once"])
+            .args(["-t", &port, "attach", "-r", "127.0.0.1", "-b", bus_id, "--once", "--terse"])
             .creation_flags(CREATE_NO_WINDOW.0)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -395,8 +446,14 @@ impl UsbIpServer {
             return Err(io::Error::other(format!("usbip attach {bus_id} failed ({code}): {text}")));
         }
         let client = wait_done(armed, cancel, deadline)?;
-        // "successfully attached to port N"
-        let port = text.rfind("port ").and_then(|at| parse_int(text[at + 5..].trim_end())).unwrap_or(0);
+        // --terse prints the port alone; else (another output) it is looked up, so the detach is never skipped.
+        let mut port = attached_port(&text);
+        if port == 0 {
+            port = self.find_import(bus_id);
+            if port == 0 {
+                log::warn("usbip", format!("the port of {bus_id} is unknown: it cannot be unplugged"));
+            }
+        }
         Ok((client, port))
     }
 
@@ -464,8 +521,8 @@ fn join_output(output: Output) -> String {
     output.and_then(|t| t.join().ok()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
 }
 
-// A program that does not start is logged, not an error for the caller.
-fn run(exe: &Path, what: &str, args: &[&str]) {
+// A program that does not start is logged, not an error for the caller. Its output when it succeeded.
+fn run(exe: &Path, what: &str, args: &[&str]) -> Option<String> {
     let mut p = match Command::new(exe)
         .args(args)
         .creation_flags(CREATE_NO_WINDOW.0)
@@ -476,7 +533,7 @@ fn run(exe: &Path, what: &str, args: &[&str]) {
         Ok(p) => p,
         Err(e) => {
             log::warn("usbip", format!("{what}: {} did not start: {e}", exe.display()));
-            return;
+            return None;
         }
     };
     let (output, errors) = read_outputs(&mut p);
@@ -487,8 +544,55 @@ fn run(exe: &Path, what: &str, args: &[&str]) {
         Ok(Some(status)) => status.code().unwrap_or(-1),
         _ => -1,
     };
-    let text = format!("{}{}", join_output(output), join_output(errors));
-    log::info("usbip", format!("{what}: exit {code} {}", text.trim()));
+    let (output, errors) = (join_output(output), join_output(errors));
+    // A listing is only for the caller.
+    if args.first() == Some(&"port") {
+        if code != 0 {
+            log::info("usbip", format!("{what}: exit {code} {}", errors.trim()));
+        }
+    } else {
+        log::info("usbip", format!("{what}: exit {code} {}", format!("{output}{errors}").trim()));
+    }
+    (code == 0).then_some(output)
+}
+
+// usbip attach's port: the number alone (--terse), or "... attached to port N"; 0 when neither.
+fn attached_port(text: &str) -> i32 {
+    text.lines()
+        .rev()
+        .find_map(parse_int)
+        .or_else(|| text.rfind("port ").and_then(|at| parse_int(text[at + 5..].lines().next().unwrap_or(""))))
+        .filter(|&p| p > 0)
+        .unwrap_or(0)
+}
+
+// "usbip port" lists each import as "Port NN: ..." followed by "-> usbip://HOST:TCP_PORT/BUS_ID". Pairs of (hub port,
+// TCP port, bus id) for the imports from 127.0.0.1.
+fn local_imports(text: &str) -> Vec<(i32, u16, String)> {
+    let mut imports = Vec::new();
+    let mut port = 0;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("Port ") {
+            port = rest.split(':').next().and_then(parse_int).unwrap_or(0);
+        } else if let Some(url) = line.strip_prefix("-> usbip://127.0.0.1:")
+            && port > 0
+            && let Some((tcp, bus)) = url.split_once('/')
+            && let Ok(tcp) = tcp.parse::<u16>()
+        {
+            imports.push((port, tcp, bus.trim().to_string()));
+        }
+    }
+    imports
+}
+
+// Hub ports of local imports whose server no longer listens.
+fn stale_imports(text: &str, listening: impl Fn(u16) -> bool) -> Vec<i32> {
+    local_imports(text).into_iter().filter(|(_, tcp, _)| !listening(*tcp)).map(|(port, _, _)| port).collect()
+}
+
+fn import_port(text: &str, server: u16, bus_id: &str) -> i32 {
+    local_imports(text).into_iter().find(|(_, tcp, bus)| *tcp == server && bus == bus_id).map_or(0, |(port, _, _)| port)
 }
 
 /// An integer with optional surrounding white space (tab to CR, space) and a leading sign.
@@ -502,35 +606,83 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>, stop: Arc<AtomicBool>
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        let shared = shared.clone();
-        let _ = thread::Builder::new().name("usbip handshake".into()).spawn(move || handshake(&shared, client));
+        // Checked before anything is read or a thread starts, so a local flood of connections costs neither.
+        let peer = peer_process(shared.port, &client);
+        if !shared.may_import(peer) {
+            shared.refused(format!("refused a connection from process {peer}: not usbip-win2"));
+            continue;
+        }
+        if shared.handshakes.fetch_add(1, Ordering::SeqCst) >= MAX_HANDSHAKES {
+            shared.handshakes.fetch_sub(1, Ordering::SeqCst);
+            shared.refused(format!("refused a connection from process {peer}: {MAX_HANDSHAKES} handshakes running"));
+            continue;
+        }
+        let handshaking = shared.clone();
+        let spawned = thread::Builder::new().name("usbip handshake".into()).spawn(move || {
+            handshake(&handshaking, client, peer);
+            handshaking.handshakes.fetch_sub(1, Ordering::SeqCst);
+        });
+        if spawned.is_err() {
+            shared.handshakes.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Shared {
+    // usbip-win2 only: its driver (System, which no program can be) or a usbip.exe this service started.
+    fn may_import(&self, peer: i32) -> bool {
+        peer == SYSTEM_PROCESS || self.armed.lock().unwrap().values().any(|e| e.usbip_process.load(Ordering::SeqCst) == peer)
+    }
+
+    fn refused(&self, line: String) {
+        if let Some(line) = self.refusals.lock().unwrap().note(Instant::now(), line) {
+            log::warn("usbip", line);
+        }
+    }
+}
+
+/// Rate limit of the refusal lines: the first one, then at most one per interval with the count of those left out.
+#[derive(Default)]
+struct RefusalLog {
+    last: Option<Instant>,
+    skipped: u32,
+}
+
+impl RefusalLog {
+    fn note(&mut self, now: Instant, line: String) -> Option<String> {
+        if self.last.is_some_and(|last| now.duration_since(last) < REFUSAL_LOG_INTERVAL) {
+            self.skipped += 1;
+            return None;
+        }
+        self.last = Some(now);
+        let skipped = std::mem::take(&mut self.skipped);
+        Some(if skipped > 0 { format!("{line} ({skipped} more refused before)") } else { line })
     }
 }
 
 // OP_REQ_IMPORT for an armed bus id -> OP_REP_IMPORT + device info, and the connection goes to the attacher.
-fn handshake(shared: &Shared, client: TcpStream) {
+fn handshake(shared: &Shared, client: TcpStream, peer: i32) {
     let _ = client.set_nodelay(true);
-    if let Err(e) = try_handshake(shared, client) {
-        log::warn("usbip", format!("handshake failed: {e}"));
+    if let Err(e) = try_handshake(shared, client, peer) {
+        shared.refused(format!("handshake failed: {e}"));
     }
 }
 
-fn try_handshake(shared: &Shared, mut client: TcpStream) -> io::Result<()> {
+fn try_handshake(shared: &Shared, mut client: TcpStream, peer: i32) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut op = [0u8; 8];
     read_exact_by(&mut client, &mut op, deadline)?;
     let code = u16::from_be_bytes([op[2], op[3]]);
     if code != 0x8003 {
-        log::warn("usbip", format!("refused op 0x{code:04X}"));
+        shared.refused(format!("refused op 0x{code:04X}"));
         return Ok(());
     }
     let mut bus = [0u8; 32];
     read_exact_by(&mut client, &mut bus, deadline)?;
     let bus_id: String = bus.iter().map(|&b| if b < 0x80 { b as char } else { '?' }).collect();
     let bus_id = bus_id.trim_end_matches('\0').to_string();
-    // Only usbip-win2 may import: the usbip.exe this service started, or its driver (System, which no program can be).
-    // Other local programs are refused and the attach stays armed.
-    let peer = peer_process(shared.port, &client);
+    // Only usbip-win2 may import this bus id: the usbip.exe that attaches it, or its driver. Other local programs are
+    // refused and the attach stays armed.
     let (entry, armed) = {
         let mut map = shared.armed.lock().unwrap();
         let entry = map.get(&bus_id).cloned();
@@ -541,7 +693,7 @@ fn try_handshake(shared: &Shared, mut client: TcpStream) -> io::Result<()> {
         (entry, armed)
     };
     if !armed && entry.is_some() {
-        log::warn("usbip", format!("refused import of {bus_id} by process {peer}: not usbip-win2"));
+        shared.refused(format!("refused import of {bus_id} by process {peer}: not usbip-win2"));
     }
     let mut reply = [0u8; 8];
     reply[0..2].copy_from_slice(&0x0111u16.to_be_bytes());
@@ -550,7 +702,7 @@ fn try_handshake(shared: &Shared, mut client: TcpStream) -> io::Result<()> {
         Some(entry) if armed => entry,
         entry => {
             if entry.is_none() {
-                log::warn("usbip", format!("refused import of {bus_id}: no attach in progress"));
+                shared.refused(format!("refused import of {bus_id}: no attach in progress"));
             }
             reply[4..8].copy_from_slice(&1u32.to_be_bytes());
             write_all_by(&mut client, &reply, deadline)?;
@@ -596,30 +748,34 @@ fn write_all_by(s: &mut TcpStream, data: &[u8], deadline: Instant) -> io::Result
     s.write_all(data)
 }
 
-// The process that owns the other end of a loopback connection (-1 when not found).
-fn peer_process(port: u16, client: &TcpStream) -> i32 {
-    let Ok(remote) = client.peer_addr() else { return -1 };
+// MIB_TCPTABLE_OWNER_PID rows of IPv4 TCP sockets: state, local addr, local port, remote addr, remote port, pid (ports
+// in network byte order in the low 16 bits). Empty when the table is unreadable.
+fn tcp_rows(class: TCP_TABLE_CLASS) -> Vec<[u32; 6]> {
     const AF_INET: u32 = 2;
     let mut size = 0u32;
-    unsafe { GetExtendedTcpTable(None, &mut size, false, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) };
+    unsafe { GetExtendedTcpTable(None, &mut size, false, AF_INET, class, 0) };
     // u32 words keep the table aligned; at least size + 1024 bytes.
     let mut table = vec![0u32; (size as usize + 1024).div_ceil(4)];
     size = (table.len() * 4) as u32;
-    let error = unsafe {
-        GetExtendedTcpTable(Some(table.as_mut_ptr().cast()), &mut size, false, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0)
-    };
-    if error != 0 {
-        return -1;
+    if unsafe { GetExtendedTcpTable(Some(table.as_mut_ptr().cast()), &mut size, false, AF_INET, class, 0) } != 0 {
+        return Vec::new();
     }
-    // MIB_TCPTABLE_OWNER_PID: count, then rows of state, local addr, local port, remote addr, remote port, pid (ports
-    // in network byte order in the low 16 bits).
     let count = table[0] as usize;
-    for row in table[1..].chunks_exact(6).take(count) {
-        if net_port(row[2]) == remote.port() && net_port(row[4]) == port {
-            return row[5] as i32;
-        }
-    }
-    -1
+    table[1..].chunks_exact(6).take(count).map(|row| row.try_into().unwrap()).collect()
+}
+
+// The process that owns the other end of a loopback connection (-1 when not found).
+fn peer_process(port: u16, client: &TcpStream) -> i32 {
+    let Ok(remote) = client.peer_addr() else { return -1 };
+    tcp_rows(TCP_TABLE_OWNER_PID_CONNECTIONS)
+        .iter()
+        .find(|row| net_port(row[2]) == remote.port() && net_port(row[4]) == port)
+        .map_or(-1, |row| row[5] as i32)
+}
+
+// Local TCP ports something listens on.
+fn listening_ports() -> Vec<u16> {
+    tcp_rows(TCP_TABLE_OWNER_PID_LISTENER).iter().map(|row| net_port(row[2])).collect()
 }
 
 fn net_port(value: u32) -> u16 {
@@ -645,6 +801,40 @@ mod tests {
         // Cut between characters: the last unit is a low surrogate.
         assert!((0xDC00..=0xDFFF).contains(&u16::from_le_bytes([d[d.len() - 2], d[d.len() - 1]])));
         assert_eq!(string_descriptor("Near"), [10, 3, b'N', 0, b'e', 0, b'a', 0, b'r', 0]);
+    }
+
+    // usbip-win2 0.9.8.1's "usbip port", with a remote import that is not ours.
+    const PORTS: &str = "Imported USB devices\r\n====================\r\n\
+        Port 01: device in use at High Speed(480Mbps)\r\n         IMC Networks : unknown product (13d3:3567)\r\n\
+        \x20          -> usbip://127.0.0.1:49669/1-1\r\n           -> remote bus/dev: 001/001\r\n\
+        Port 02: device in use at Full Speed(12Mbps)\r\n           -> usbip://127.0.0.1:50001/1-2\r\n\
+        Port 03: device in use at High Speed(480Mbps)\r\n           -> usbip://192.168.1.20:3240/1-1\r\n";
+
+    #[test]
+    fn stale_local_imports_are_found() {
+        assert_eq!(stale_imports(PORTS, |p| p == 49669), [2]);
+        assert_eq!(stale_imports(PORTS, |_| false), [1, 2]);
+        assert_eq!(import_port(PORTS, 50001, "1-2"), 2);
+        assert_eq!(import_port(PORTS, 49669, "1-2"), 0);
+        assert!(stale_imports("Imported USB devices\r\n====================\r\n", |_| false).is_empty());
+    }
+
+    #[test]
+    fn attach_port_is_read_from_terse_or_plain_output() {
+        assert_eq!(attached_port("3\r\n"), 3);
+        assert_eq!(attached_port("successfully attached to port 1"), 1);
+        assert_eq!(attached_port("attached"), 0);
+        assert_eq!(attached_port(""), 0);
+    }
+
+    #[test]
+    fn refusals_are_logged_once_a_minute() {
+        let mut log = RefusalLog::default();
+        let t = Instant::now();
+        assert_eq!(log.note(t, "a".into()).as_deref(), Some("a"));
+        assert_eq!(log.note(t + Duration::from_secs(1), "b".into()), None);
+        assert_eq!(log.note(t + Duration::from_secs(2), "c".into()), None);
+        assert_eq!(log.note(t + Duration::from_secs(61), "d".into()).as_deref(), Some("d (2 more refused before)"));
     }
 
     #[test]
