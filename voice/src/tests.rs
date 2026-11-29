@@ -7,7 +7,8 @@ use std::time::Instant;
 const FRAMES: usize = 400;
 
 /// 4 s of voiced "syllables" (harmonics of a gliding 120-220 Hz pitch, 4 per second, about -24 dBFS RMS while voiced,
-/// the level stages see after the pipeline's x4) over white noise at about -40 dBFS.
+/// the level enhancements see after the pipeline's x4) over white noise at about -40 dBFS. Mode models run before the
+/// x4, so the test feeds them a quarter of it.
 fn noisy_speech() -> Vec<f32> {
     let mut state = 0x1234_5678u32;
     let mut phase = 0f32;
@@ -47,11 +48,14 @@ fn every_catalog_id_runs_on_the_real_models() {
             }
         };
         let create_ms = created.elapsed().as_secs_f64() * 1000.0;
+        let scale = if ENHANCEMENTS.contains(option) { 1.0 } else { 0.25 };
         let mut frame = [0f32; FRAME];
         let (mut energy, mut peak, mut slowest) = (0f64, 0f32, 0f64);
         let started = Instant::now();
         for chunk in input.chunks(FRAME) {
-            frame.copy_from_slice(chunk);
+            for (x, &y) in frame.iter_mut().zip(chunk) {
+                *x = y * scale;
+            }
             let t = Instant::now();
             stage.process(&mut frame);
             slowest = slowest.max(t.elapsed().as_secs_f64());
@@ -72,7 +76,8 @@ fn every_catalog_id_runs_on_the_real_models() {
         if peak > 1.0 {
             failures.push(format!("{}: peak {peak} beyond full scale", option.id));
         }
-        if energy < 1e-3 {
+        // Relative to the input level (energy scales with its square).
+        if energy < 1e-3 * (scale * scale) as f64 {
             failures.push(format!("{}: output is silent (energy {energy})", option.id));
         }
         println!(
@@ -83,6 +88,13 @@ fn every_catalog_id_runs_on_the_real_models() {
         );
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn sha256_matches_the_standard_vector() {
+    let digest = deep_filter::sha256(b"abc").unwrap();
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 }
 
 #[test]
