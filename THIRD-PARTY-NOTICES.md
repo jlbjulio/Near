@@ -29,11 +29,9 @@ Each component belongs to its authors and is used under its own license. Near cl
 - **DPDFNet** (Ceva), Hugging Face Ceva-IP/DPDFNet revision dd6818d00f50c836fed43a6243ebe49116de5964, unmodified.
   Files: models\dpdfnet2_48khz_hr.onnx, models\dpdfnet8_48khz_hr.onnx. Copyright Ceva. License: Apache License 2.0.
 - **FastEnhancer** (aask1357), releases onnx-48khz-v1 and onnx-vd-v1.0.0, unmodified.
-  Files: models\fastenhancer48k_t.onnx, models\fastenhancer48k_b.onnx, models\fastenhancer48k_s.onnx, models\fastenhancer48k_m.onnx, models\fastenhancer48k_l.onnx, models\fevd_gtcrn_spec.onnx (GTCRN architecture trained by the FastEnhancer authors). Copyright (c) 2025 AHN Sung Hwan. License: MIT. Source: https://github.com/aask1357/fastenhancer.
+  Files: models\fastenhancer48k_t.onnx, models\fastenhancer48k_b.onnx, models\fastenhancer48k_s.onnx, models\fastenhancer48k_m.onnx, models\fevd_gtcrn_spec.onnx (GTCRN architecture trained by the FastEnhancer authors). Copyright (c) 2025 AHN Sung Hwan. License: MIT. Source: https://github.com/aask1357/fastenhancer.
 - **GTCRN** (Xiaobin Rong), commit 502ebfab64da7c4a9af78dcb9c6ceef1ebb01c73, unmodified.
   Files: models\gtcrn_simple.onnx. Copyright (c) 2024 Rong Xiaobin. License: MIT. Source: https://github.com/Xiaobin-Rong/gtcrn.
-- **NSNet2** (Microsoft DNS-Challenge), commit 5582dcf5ba43155621de72a035eb54a7d233af14.
-  Files: models\nsnet2_48k.onnx. Credit: NSNet2 baseline model nsnet2-20ms-48k-baseline.onnx by Microsoft Corporation, from https://github.com/microsoft/DNS-Challenge. Copyright (c) Microsoft Corporation. License: model weights Creative Commons Attribution 4.0 International (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/); code MIT. Modified: yes, the model graph was changed so the GRU states are graph inputs and outputs; the weights are unchanged.
 
 Windows APIs and Windows system libraries are supplied by the operating system.
 AirPods and Apple are trademarks of Apple Inc. Near is an independent project and is not affiliated with Apple.
