@@ -416,8 +416,14 @@ impl UsbIpServer {
 
     fn attach_armed(&self, bus_id: &str, armed: &Armed, cancel: &AtomicBool) -> io::Result<(TcpStream, i32)> {
         let port = self.port().to_string();
+        // low-latency: usbip-win2's default zero-copy mode locks Windows' transfer buffer and unlocks it only when the
+        // next packet arrives, after the transfer was handed back; Bluetooth then frees still-locked pages
+        // (bug check 0x4E, PFN_LIST_CORRUPT 0x9A). low-latency copies into the buffer and locks nothing.
         let mut p = Command::new(usbip_exe())
-            .args(["-t", &port, "attach", "-r", "127.0.0.1", "-b", bus_id, "--once", "--terse"])
+            .args([
+                "-t", &port, "attach", "-r", "127.0.0.1", "-b", bus_id, "--once", "--terse", "--receive-mode",
+                "low-latency",
+            ])
             .creation_flags(CREATE_NO_WINDOW.0)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
