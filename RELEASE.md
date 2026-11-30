@@ -1,6 +1,11 @@
-## Near 2.1.3
+## Near 2.1.4
 
-**An important fix for Near 2.1: please update.** If you have Near 2.1.0 or later, Near offers this update itself: click **Update now**.
+If you have Near 2.1.0 or later, Near offers this update itself. Click **Update now**.
+
+### Fixed in 2.1.4
+
+- Near checks for a missing stereo output even if the AirPods were already connected at launch or took longer than usual to attach.
+- When Near has switched to the speakers, it waits for the AirPods' output to become available before switching back.
 
 ### Fixed in 2.1.3
 
@@ -48,14 +53,14 @@
 
 ### Install
 
-1. Download **Near-2.1.3-setup.exe** and run it. It installs Near, its Bluetooth service, and the usbip-win2 USB drivers it needs.
+1. Download **Near-2.1.4-setup.exe** and run it. It installs Near, its Bluetooth service, and the usbip-win2 USB drivers it needs.
 2. Pair your AirPods once in **Windows Bluetooth settings**, then open Near from the Start menu.
 
 **Coming from Near 2.0?** Run the new setup; it keeps your settings. From now on Near updates itself.
 
 **Removing Near:** uninstall it from **Settings > Apps**; your Bluetooth adapter goes back to Windows' own driver.
 
-**Prefer the ZIP?** Install [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases), extract **Near-2.1.3-windows-x64.zip** to `C:\Program Files\Near`, and run `.\NearService.exe --install` there as administrator. The service runs from that folder, so keep it somewhere only administrators can change.
+**Prefer the ZIP?** Install [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases), extract **Near-2.1.4-windows-x64.zip** to `C:\Program Files\Near`, and run `.\NearService.exe --install` there as administrator. The service runs from that folder, so keep it somewhere only administrators can change.
 
 ### Compatibility
 

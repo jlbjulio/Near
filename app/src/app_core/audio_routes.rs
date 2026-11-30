@@ -301,17 +301,19 @@ impl Router {
 
     fn update(&mut self, ears: [Option<bool>; 2], pair: &Pair, outputs: &[Endpoint], preferred: &[Option<&str>], routes: &mut impl Routes) {
         if ears.contains(&Some(true)) && !self.previous.is_empty() {
-            for (role, id) in std::mem::take(&mut self.previous) {
-                let current = routes.current(ERole(role));
-                // Only a route still ours: a device the user picked meanwhile stays.
-                if current.as_deref() == Some(&self.last)
-                    && outputs.iter().any(|e| e.id == self.last && !is_virtual(e))
-                    && selected_headset(outputs, pair, Some(&id)).is_some()
+            self.previous.retain(|role, id| {
+                let role = ERole(*role);
+                if routes.current(role).as_deref() != Some(&self.last)
+                    || !outputs.iter().any(|e| e.id == self.last && !is_virtual(e))
                 {
-                    routes.select(ERole(role), &id);
+                    return false;
                 }
+                // The ear report can arrive before Windows finishes activating the output.
+                selected_headset(outputs, pair, Some(id)).is_none() || !routes.select(role, id)
+            });
+            if self.previous.is_empty() {
+                self.last.clear();
             }
-            self.last.clear();
             return;
         }
         if ears != [Some(false); 2] || !self.previous.is_empty() {
@@ -786,6 +788,22 @@ mod tests {
         router.update([Some(true), None], &pair, &outputs, &[], &mut routes);
         assert_eq!(routes.current(eConsole).as_deref(), Some("pods"));
         assert_eq!(routes.writes.len(), 2);
+    }
+
+    #[test]
+    fn the_speaker_route_returns_after_the_airpods_output_becomes_active() {
+        let (pair, mut outputs, mut routes) = fixture();
+        routes.defaults.insert(eConsole.0, "pods".into());
+        let mut router = Router::default();
+        router.update([Some(false); 2], &pair, &outputs, &[], &mut routes);
+
+        outputs[1].state = 8;
+        router.update([Some(true), None], &pair, &outputs, &[], &mut routes);
+        assert_eq!(routes.current(eConsole).as_deref(), Some("speakers"));
+
+        outputs[1].state = DEVICE_STATE_ACTIVE.0;
+        router.update([Some(true), None], &pair, &outputs, &[], &mut routes);
+        assert_eq!(routes.current(eConsole).as_deref(), Some("pods"));
     }
 
     #[test]

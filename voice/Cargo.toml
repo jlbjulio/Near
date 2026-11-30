@@ -1,6 +1,6 @@
 [package]
 name = "near-voice"
-version = "2.1.3"
+version = "2.1.4"
 edition = "2024"
 rust-version = "1.85"
 description = "Near's mic stages: noise suppression models and voice enhancement."

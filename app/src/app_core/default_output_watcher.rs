@@ -5,8 +5,10 @@
 //! (`ConnectionManager::follow_default_output_async`). Never pages. The IMMNotificationClient callback only flags the
 //! change and starts one worker thread, which waits `COALESCE_DELAY` (Windows raises one callback per role for each
 //! change) and then decides once. Endpoint changes, a new session and an audio service restart also run the lost-output
-//! heal. Create before `ConnectionManager::start`; dispose on exit (same thread).
+//! heal. Attaching also schedules a delayed stereo check, including for links already up at startup.
+//! Create before `ConnectionManager::start`; dispose on exit (same thread).
 use crate::app_core::{
+    aap_session::AapSession,
     audio_routes,
     connection_manager::{ConnectionManager, IdleReason},
     log, mac,
@@ -54,6 +56,39 @@ struct State {
     disposed: bool,
 }
 
+#[derive(Default)]
+struct StereoCheck {
+    revision: u64,
+    completed: bool,
+}
+
+impl StereoCheck {
+    fn link_changed(&mut self) {
+        self.revision += 1;
+        self.completed = false;
+    }
+
+    fn schedule(&mut self) -> Option<u64> {
+        if self.completed {
+            return None;
+        }
+        self.revision += 1;
+        Some(self.revision)
+    }
+
+    fn pending(&self, revision: u64) -> bool {
+        self.revision == revision && !self.completed
+    }
+
+    fn complete(&mut self, revision: u64) -> bool {
+        if !self.pending(revision) {
+            return false;
+        }
+        self.completed = true;
+        true
+    }
+}
+
 pub struct DefaultOutputWatcher {
     me: Weak<DefaultOutputWatcher>,
     connections: Arc<ConnectionManager>,
@@ -63,8 +98,7 @@ pub struct DefaultOutputWatcher {
     // The audio service watch reported once (its first report is the service already running at start).
     audio_service_seen: AtomicBool,
     last_heal: Mutex<Option<Instant>>,
-    // Link changes per pair, so a stereo check only acts on the link-up that started it.
-    link_changes: Mutex<HashMap<u64, u64>>,
+    stereo_checks: Mutex<HashMap<u64, StereoCheck>>,
 }
 
 impl DefaultOutputWatcher {
@@ -76,7 +110,7 @@ impl DefaultOutputWatcher {
             registration: Mutex::new(None),
             audio_service_seen: AtomicBool::new(false),
             last_heal: Mutex::new(None),
-            link_changes: Mutex::new(HashMap::new()),
+            stereo_checks: Mutex::new(HashMap::new()),
         });
         let owner = Arc::downgrade(&watcher);
         connections.add_link_changed(move |address, up| {
@@ -85,9 +119,10 @@ impl DefaultOutputWatcher {
             }
         });
         let owner = Arc::downgrade(&watcher);
-        connections.add_attached(move |_| {
+        connections.add_attached(move |session| {
             if let Some(watcher) = owner.upgrade() {
                 watcher.request(false);
+                watcher.schedule_stereo(session);
             }
         });
         match watcher.register() {
@@ -281,43 +316,55 @@ impl DefaultOutputWatcher {
         log::info("follow", format!("audio reconnect: off={off} on={on}, output lost now={}", pair_output_lost(address)));
     }
 
-    // On a CM notification thread: count the change and return at once.
+    // Invalidate delayed checks when the underlying Bluetooth link changes.
     fn on_link_changed(&self, address: u64, up: bool) {
-        let change = {
-            let mut changes = self.link_changes.lock().unwrap();
-            let count = changes.entry(address).or_default();
-            *count += 1;
-            *count
-        };
-        if !up {
-            return;
+        self.stereo_checks.lock().unwrap().entry(address).or_default().link_changed();
+        if up && let Some(session) = self.connections.session().filter(|session| session.address() == address) {
+            self.schedule_stereo(&session);
         }
+    }
+
+    fn schedule_stereo(&self, session: &Arc<AapSession>) {
+        let Some(revision) = self.stereo_checks.lock().unwrap().entry(session.address()).or_default().schedule() else {
+            return;
+        };
         let me = self.me.clone();
+        let session = Arc::downgrade(session);
         std::thread::spawn(move || {
             std::thread::sleep(STEREO_GRACE);
-            if let Some(me) = me.upgrade() {
-                me.check_stereo(address, change);
+            if let (Some(me), Some(session)) = (me.upgrade(), session.upgrade()) {
+                me.check_stereo(&session, revision);
             }
         });
+    }
+
+    fn stereo_check_pending(&self, session: &Arc<AapSession>, revision: u64) -> bool {
+        let address = session.address();
+        !self.lock.lock().unwrap().disposed
+            && self.stereo_checks.lock().unwrap().get(&address).is_some_and(|check| check.pending(revision))
+            && self.connections.session().is_some_and(|current| Arc::ptr_eq(&current, session))
+            && self.connections.get_devices().iter().any(|d| d.address == address && d.link_up && d.idle == IdleReason::None)
+    }
+
+    fn complete_stereo_check(&self, address: u64, revision: u64) -> bool {
+        self.stereo_checks.lock().unwrap().get_mut(&address).is_some_and(|check| check.complete(revision))
     }
 
     // Back in range after the link dropped, a pair can come up with only the audio control channel open: linked but
     // silent until the next reconnect. Cycling its audio service in Windows opens the stereo audio again; once per
     // link-up, since the cycle keeps the link up.
-    fn check_stereo(&self, address: u64, change: u64) {
+    fn check_stereo(&self, session: &Arc<AapSession>, revision: u64) {
+        let address = session.address();
         let mut rechecks = 0;
         loop {
-            if self.lock.lock().unwrap().disposed || self.link_changes.lock().unwrap().get(&address) != Some(&change) {
-                return;
-            }
-            // Attached to Near, not only linked: a pair kept by the phone over a link that stayed up is left alone.
-            let attached = self.connections.session().is_some_and(|s| s.address() == address)
-                && self.connections.get_devices().iter().any(|d| d.address == address && d.link_up && d.idle == IdleReason::None);
-            if !attached {
+            if !self.stereo_check_pending(session, revision) {
                 return;
             }
             match audio_routes::stereo_output_connected(address) {
-                Some(true) => return,
+                Some(true) => {
+                    self.complete_stereo_check(address, revision);
+                    return;
+                }
                 Some(false) => break,
                 None if rechecks < STEREO_RECHECKS => {
                     rechecks += 1;
@@ -326,16 +373,24 @@ impl DefaultOutputWatcher {
                 // No output at all is as silent as a disconnected one, unless the user turned the pair's stereo
                 // service off (its entry is then gone), which a reconnect would undo.
                 None if native::has_present_service_entry(address, &native::A2DP_SINK) => break,
-                None => return,
+                None => {
+                    self.complete_stereo_check(address, revision);
+                    return;
+                }
             }
         }
-        log::warn("follow", format!("{}: linked but Windows has no stereo audio for it; reconnecting it", mac::format(address)));
-        match native::reconnect_a2dp(address) {
+        match native::reconnect_a2dp_if(address, || {
+            let current = self.stereo_check_pending(session, revision) && self.complete_stereo_check(address, revision);
+            if current {
+                log::warn("follow", format!("{}: linked but Windows has no stereo audio for it; reconnecting it", mac::format(address)));
+            }
+            current
+        }) {
             Some((off, on)) => log::info(
                 "follow",
                 format!("stereo audio reconnect: off={off} on={on}, connected now={:?}", audio_routes::stereo_output_connected(address)),
             ),
-            None => log::info("follow", "stereo audio reconnect not done: pair not found or just reconnected"),
+            None => log::info("follow", "stereo audio reconnect skipped: stale check, pair not found, or just reconnected"),
         }
     }
 }
@@ -375,6 +430,33 @@ fn is_device_gone(code: HRESULT) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stereo_check_can_start_without_a_link_notification() {
+        let mut check = StereoCheck::default();
+        let revision = check.schedule().unwrap();
+        assert!(check.pending(revision));
+        assert!(check.complete(revision));
+        assert_eq!(check.schedule(), None);
+    }
+
+    #[test]
+    fn a_new_attachment_or_link_invalidates_an_older_stereo_check() {
+        let mut check = StereoCheck::default();
+        check.link_changed();
+        let first = check.schedule().unwrap();
+        let reattached = check.schedule().unwrap();
+        assert!(!check.complete(first));
+        assert!(check.pending(reattached));
+
+        check.link_changed();
+        assert!(!check.complete(reattached));
+        let reconnected = check.schedule().unwrap();
+        assert!(check.complete(reconnected));
+        assert!(!check.complete(reconnected));
+        check.link_changed();
+        assert!(check.schedule().is_some());
+    }
 
     #[test]
     fn device_gone_codes() {

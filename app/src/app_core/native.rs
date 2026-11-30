@@ -595,6 +595,11 @@ pub const A2DP_SINK: GUID = GUID::from_u128(0x0000110B_0000_1000_8000_00805F9B34
 /// reconnected, else the two results. One reconnect at a time: the mic, the lost-output heal and the stereo check
 /// all call this, and a second cycle right after the first would see the first's "off" as a fault.
 pub fn reconnect_a2dp(address: u64) -> Option<(u32, u32)> {
+    reconnect_a2dp_if(address, || true)
+}
+
+/// Rechecks that a delayed reconnect is still needed just before changing the Windows service.
+pub fn reconnect_a2dp_if(address: u64, still_needed: impl FnOnce() -> bool) -> Option<(u32, u32)> {
     use std::{collections::HashMap, sync::Mutex, time::{Duration, Instant}};
     const SETTLE: Duration = Duration::from_secs(10);
     // Pair -> its last reconnect.
@@ -606,6 +611,10 @@ pub fn reconnect_a2dp(address: u64) -> Option<(u32, u32)> {
         return None;
     }
     let (radio, device) = try_find_paired_device(address)?;
+    if !still_needed() {
+        close_handle(radio);
+        return None;
+    }
     let off = bluetooth_set_service_state(radio, &device, &A2DP_SINK, 0);
     std::thread::sleep(Duration::from_secs(2));
     // A failed "on" would leave the pair without stereo audio until it is re-paired: retried.
