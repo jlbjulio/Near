@@ -34,6 +34,8 @@ Your AirPods, with their full controls, on Windows. A small, free companion that
 2. Pair your AirPods with this PC once in **Windows Bluetooth settings**.
 3. Open Near from the Start menu and click the Near icon beside the clock.
 
+If Windows shows **Windows protected your PC** when you run the setup, click **More info**, then **Run anyway**. Windows shows this for new apps that aren't widely downloaded yet; Near's code is all here to read.
+
 ### Requirements
 
 Windows 10 (version 2004 or later) or Windows 11, x64, with a USB Bluetooth adapter (most built-in laptop Bluetooth is USB). Your other Bluetooth devices keep working as usual. Works with every AirPods, AirPods Pro, and AirPods Max model.

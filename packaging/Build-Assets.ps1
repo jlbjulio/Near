@@ -74,3 +74,28 @@ try {
     $mint.Dispose(); $center.Dispose(); $small.Dispose(); $font.Dispose()
     $side.Save((Join-Path $AssetRoot 'setup-side.png'),[Drawing.Imaging.ImageFormat]::Png)
 } finally { $graphics.Dispose(); $side.Dispose() }
+
+# GitHub's social preview (uploaded by hand in the repo settings): the mark, name and tagline beside the screenshot.
+$social = [Drawing.Bitmap]::new(1280,640)
+$graphics = [Drawing.Graphics]::FromImage($social)
+try {
+    $graphics.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $graphics.TextRenderingHint = [Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+    $graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $graphics.Clear([Drawing.Color]::FromArgb(35,103,89))
+    $soft = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(28,84,73))
+    $graphics.FillEllipse($soft,-220,330,620,620)
+    $graphics.FillEllipse($soft,880,-260,560,560)
+    $soft.Dispose()
+    $big = New-NearBitmap 120
+    try { $graphics.DrawImage($big,96,150,120,120) } finally { $big.Dispose() }
+    $font = [Drawing.Font]::new('Segoe UI Semibold',112,[Drawing.FontStyle]::Regular,[Drawing.GraphicsUnit]::Pixel)
+    $small = [Drawing.Font]::new('Segoe UI',34,[Drawing.FontStyle]::Regular,[Drawing.GraphicsUnit]::Pixel)
+    $graphics.DrawString('near',$font,[Drawing.Brushes]::White,84,270)
+    $mint = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(201,230,220))
+    $graphics.DrawString("Your AirPods, with their full controls,`non Windows. Free and open source.",$small,$mint,[Drawing.RectangleF]::new(96,420,620,100))
+    $mint.Dispose(); $small.Dispose(); $font.Dispose()
+    $shot = [Drawing.Image]::FromFile((Join-Path $AssetRoot 'screenshot.png'))
+    try { $graphics.DrawImage($shot,780,56,420,529) } finally { $shot.Dispose() }
+    $social.Save((Join-Path $AssetRoot 'social-preview.png'),[Drawing.Imaging.ImageFormat]::Png)
+} finally { $graphics.Dispose(); $social.Dispose() }
