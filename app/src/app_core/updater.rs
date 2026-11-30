@@ -224,11 +224,7 @@ pub fn download_and_verify(
     let (Some(setup), Some(name)) = (&release.setup, setup_name(&release.version)) else {
         return Err(UpdateError::NoSetup);
     };
-    let folder = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .ok_or_else(|| UpdateError::Disk("LOCALAPPDATA is not set".into()))?
-        .join("Near")
-        .join("updates");
+    let folder = updates_folder().ok_or_else(|| UpdateError::Disk("LOCALAPPDATA is not set".into()))?;
     fs::create_dir_all(&folder).map_err(disk)?;
     remove_old_setups(&folder);
     let path = folder.join(&name);
@@ -266,6 +262,18 @@ fn disk(error: std::io::Error) -> UpdateError {
 }
 
 /// Earlier downloads; one still in use is left alone.
+fn updates_folder() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join("Near").join("updates"))
+}
+
+/// At start: the setup of a finished update has served its purpose. One still running (it relaunches Near at its end)
+/// is in use and stays until the next start.
+pub fn remove_finished_setups() {
+    if let Some(folder) = updates_folder() {
+        remove_old_setups(&folder);
+    }
+}
+
 fn remove_old_setups(folder: &Path) {
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = entry.file_name();
@@ -673,6 +681,18 @@ mod tests {
         assert!(fs::remove_file(&path).is_err());
         drop(file);
         fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn finished_setups_are_removed_and_nothing_else() {
+        let folder = std::env::temp_dir().join(format!("near-updates-test-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("Near-2.1.1-setup.exe"), b"x").unwrap();
+        fs::write(folder.join("notes.txt"), b"x").unwrap();
+        remove_old_setups(&folder);
+        assert!(!folder.join("Near-2.1.1-setup.exe").exists());
+        assert!(folder.join("notes.txt").exists());
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

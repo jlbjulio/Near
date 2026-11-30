@@ -110,6 +110,11 @@ fn main() {
     if let Err(e) = unsafe { RegisterApplicationRestart(w!("--startup"), RESTART_NO_PATCH | RESTART_NO_REBOOT) }.ok() {
         log::warn("app", format!("restart after a crash not registered: {e}"));
     }
+    // The setup that relaunched Near is still finishing: its file is free a little later.
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        crate::app_core::updater::remove_finished_setups();
+    });
     let mut activation_wait = HANDLE::default();
     unsafe {
         let _ = RegisterWaitForSingleObject(
