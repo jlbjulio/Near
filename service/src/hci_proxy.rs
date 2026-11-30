@@ -35,8 +35,10 @@ const STALLED_BUFFERS_MS: i64 = 500;
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const RFCOMM_PSM: u16 = 0x0003;
+const L2CAP_NO_RESOURCES: u16 = 0x0004;
 // The whole Hands-Free decline normally takes well under a second; past this it is cut short.
 const DECLINE_TIMEOUT: Duration = Duration::from_secs(5);
+const DECLINE_RETRY_DELAY: Duration = Duration::from_millis(250);
 // Hands-Free DLC up and no AT command yet: closing it ends the AirPods wait
 const SILENT_TIMEOUT: Duration = Duration::from_secs(1);
 const AT_ERROR: &[u8] = b"\r\nERROR\r\n";
@@ -194,6 +196,7 @@ pub(crate) struct LinkState {
     /// Windows' cached SDP records of the device list AAP (PSM 0x1001): AirPods.
     pub(crate) aap_device: bool,
     pub(crate) decline: Option<HandsFreeDecline>,
+    startup_decline_retry: StartupDeclineRetry,
     /// HD voice: our voice link on this link, and an app channel waiting for Hands-Free to connect.
     pub(crate) voice: Option<VoiceLink>,
     pub(crate) voice_wanted: Option<Arc<AapChannel>>,
@@ -235,6 +238,7 @@ impl LinkState {
             aap: None,
             aap_device: false,
             decline: None,
+            startup_decline_retry: StartupDeclineRetry::Available,
             voice: None,
             voice_wanted: None,
             gateway_retries: 0,
@@ -283,6 +287,7 @@ pub(crate) struct HandsFreeDecline {
     pub(crate) remote_configured: bool,
     pub(crate) local_configured: bool,
     pub(crate) step: DeclineStep,
+    peer_rfcomm_refused: bool,
     /// HD voice: the session stays up as our Hands-Free gateway instead of being declined.
     pub(crate) gateway: Option<HandsFreeAg>,
     /// Frames the AirPods allow us to send (RFCOMM credits), and their frames not yet given credits back.
@@ -300,11 +305,19 @@ impl HandsFreeDecline {
             remote_configured: false,
             local_configured: false,
             step: DeclineStep::Waiting,
+            peer_rfcomm_refused: false,
             gateway,
             remote_credits: 0,
             received: 0,
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StartupDeclineRetry {
+    Available,
+    Pending(u8),
+    Used,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1605,6 +1618,12 @@ impl HciProxy {
             }
         } else if code == 0x02 && d.len() >= 4 {
             // refuses_rfcomm_locked said so: "PSM not supported", Windows never sees the request.
+            if let Some(decline) = st.ls(link).decline.as_mut()
+                && decline.step == DeclineStep::Connecting
+                && decline.gateway.is_none()
+            {
+                decline.peer_rfcomm_refused = true;
+            }
             log::info(
                 "hfp",
                 format!("{:012X}: Hands-Free is off in Windows: the AirPods' RFCOMM channel refused", link.address),
@@ -1664,14 +1683,55 @@ impl HciProxy {
                 "hfp",
                 format!("{:012X}: Hands-Free decline: the AirPods refused the RFCOMM channel, result {result}", link.address),
             );
-            // Refused while the AirPods open their own RFCOMM channel (refused in turn): ours again after a pause.
+            let ls = st.ls(link);
+            let retry = result == L2CAP_NO_RESOURCES
+                && ls.startup_decline_retry == StartupDeclineRetry::Available
+                && ls.decline.as_ref().is_some_and(|d| {
+                    d.peer_rfcomm_refused && d.step == DeclineStep::Connecting && d.gateway.is_none()
+                });
+            if retry {
+                ls.startup_decline_retry = StartupDeclineRetry::Pending(ls.decline.as_ref().unwrap().dlci >> 1);
+            }
+            // Free the failed attempt so an HD voice gateway can take over during the pause.
             self.decline_ended_locked(st, link);
+            if retry {
+                let link = link.clone();
+                self.after(DECLINE_RETRY_DELAY, move |proxy, st| {
+                    proxy.retry_startup_decline_locked(st, &link, refuses_rfcomm_locked);
+                });
+            }
             return;
         }
         let decline = st.ls(link).decline_mut();
         decline.remote_cid = remote_cid;
         let local = decline.local_cid;
         self.signal_locked(st, link, None, 0x04, &[remote_cid as u8, (remote_cid >> 8) as u8, 0, 0], local);
+    }
+
+    fn retry_startup_decline_locked(&self, st: &mut State, link: &Arc<Link>, hands_free_off: fn(&State, &Link) -> bool) {
+        if !st.is_current(link) {
+            return;
+        }
+        let ls = st.ls(link);
+        let StartupDeclineRetry::Pending(channel) = ls.startup_decline_retry else { return };
+        ls.startup_decline_retry = StartupDeclineRetry::Used;
+        if !ls.encrypted
+            || ls.decline.is_some()
+            || !ls.windows_rfcomm.is_empty()
+            || ls.call_audio
+            || ls.mic_streaming
+            || ls.mic_reported
+            || ls.a2dp_held
+            || ls.avdtp.as_ref().is_some_and(|a| a.streaming || a.windows_streaming)
+            || self.hd_voice_on(link.address)
+            || !hands_free_off(st, link)
+        {
+            return;
+        }
+        let cid = next_cid_locked(st);
+        st.ls(link).decline = Some(HandsFreeDecline::new(cid, channel, None));
+        log::info("hfp", format!("{:012X}: retrying startup Hands-Free decline after concurrent RFCOMM requests", link.address));
+        self.connect_decline_locked(st, link);
     }
 
     fn check_decline_open_locked(&self, st: &mut State, link: &Arc<Link>) {
@@ -2366,6 +2426,65 @@ fn is_audio(p: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_decline_retries_after_both_sides_refuse_rfcomm() {
+        let proxy = HciProxy::new();
+        let link = Link::new(1, 0x1122_3344_5566, false);
+        let mut st = proxy.lock();
+        st.add_link(link.clone());
+        st.ls(&link).encrypted = true;
+        let first_cid = next_cid_locked(&mut st);
+        st.ls(&link).decline = Some(HandsFreeDecline::new(first_cid, 7, None));
+        proxy.connect_decline_locked(&mut st, &link);
+        refuse_both_rfcomm_requests(&proxy, &mut st, &link);
+        assert_eq!(st.ls_ref(&link).startup_decline_retry, StartupDeclineRetry::Pending(7));
+        assert!(st.ls_ref(&link).decline.is_none());
+
+        proxy.retry_startup_decline_locked(&mut st, &link, |_, _| true);
+        let retry = st.ls_ref(&link).decline.as_ref().unwrap();
+        assert_ne!(retry.local_cid, first_cid);
+        assert_eq!(retry.step, DeclineStep::Connecting);
+        assert_eq!(st.ls_ref(&link).ids.len(), 1);
+        refuse_both_rfcomm_requests(&proxy, &mut st, &link);
+        assert_eq!(st.ls_ref(&link).startup_decline_retry, StartupDeclineRetry::Used);
+        assert!(st.ls_ref(&link).decline.is_none());
+    }
+
+    fn refuse_both_rfcomm_requests(proxy: &HciProxy, st: &mut State, link: &Arc<Link>) {
+        let request_id = *st.ls_ref(&link).ids.keys().next().unwrap();
+        let [cid_low, cid_high] = st.ls_ref(link).decline.as_ref().unwrap().local_cid.to_le_bytes();
+        proxy.on_signaling_locked(st, link, &[0x02, 7, 4, 0, RFCOMM_PSM as u8, 0, 0x40, 0]);
+        proxy.on_signaling_locked(st, link, &[0x03, request_id, 8, 0, 0, 0, cid_low, cid_high, 4, 0, 0, 0]);
+    }
+
+    #[test]
+    fn startup_decline_retry_is_consumed_if_stereo_already_started() {
+        let proxy = HciProxy::new();
+        let link = Link::new(1, 0x1122_3344_5566, false);
+        let mut st = proxy.lock();
+        st.add_link(link.clone());
+        let ls = st.ls(&link);
+        ls.encrypted = true;
+        ls.startup_decline_retry = StartupDeclineRetry::Pending(7);
+        ls.avdtp = Some(AvdtpState {
+            id: next_object_id(),
+            signal_local: 0x0040,
+            signal_remote: 0x0041,
+            media_remote: 0x0042,
+            seid: 1,
+            streaming: false,
+            windows_streaming: true,
+            last_windows_label: 0,
+            own_label: -1,
+            own_sent: 0,
+        });
+
+        proxy.retry_startup_decline_locked(&mut st, &link, |_, _| true);
+        assert_eq!(st.ls_ref(&link).startup_decline_retry, StartupDeclineRetry::Used);
+        assert!(st.ls_ref(&link).decline.is_none());
+        assert!(st.ls_ref(&link).ids.is_empty());
+    }
 
     #[test]
     fn short_avdtp_answer_does_not_panic() {
