@@ -5,9 +5,9 @@ use crate::{
     app_core::{
         aap_session::AapSession,
         audio_routes::AudioRouting,
-        connection_manager::{ConnectionManager, IdleReason, KnownDevice},
+        connection_manager::{ConnectionManager, IdleReason, KnownDevice, Signal},
         device_state::{Battery, BatteryStatus, DeviceCapabilities, DeviceChange, DeviceState, EarStatus, SessionStatus},
-        log, mac, models,
+        log, mac, models, native,
         other_headphones::{OtherBattery, OtherHeadphones},
         service_status::{ServiceState, ServiceStatus},
         settings_store::{SettingsStore, UiPrefs},
@@ -127,6 +127,7 @@ const UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const UPDATE_JITTER_S: u32 = 2 * 60 * 60;
 // Windows offers to force-close an app that still runs its session-end handling after about 5 s.
 const END_SESSION_LIMIT: Duration = Duration::from_secs(3);
+const AUDIO_RESTART_EXIT_LIMIT: Duration = Duration::from_secs(6);
 const UPDATE_POLL: Duration = Duration::from_secs(60 * 60);
 const MIDDLE_DOT: char = '\u{B7}';
 const PART_LABELS: [&str; 4] = ["battery.left", "battery.right", "battery.case", "battery.max"];
@@ -550,6 +551,7 @@ pub struct TrayApp {
     pub(super) glyph: Cell<Option<TrayGlyph>>,
     pub(super) tray_icon: Cell<HICON>,
     pub(super) exiting: Cell<bool>,
+    audio_restart: RefCell<Option<Signal>>,
     // Last device/conn summary written to the log (UI thread).
     pub(super) conn_logged: RefCell<String>,
 
@@ -692,6 +694,7 @@ impl TrayApp {
             glyph: Cell::new(None),
             tray_icon: Cell::new(HICON::default()),
             exiting: Cell::new(false),
+            audio_restart: RefCell::new(None),
             conn_logged: RefCell::new(String::new()),
             connecting: RefCell::new(HashSet::new()),
             connect_cancels: RefCell::new(HashMap::new()),
@@ -1389,7 +1392,8 @@ impl TrayApp {
         // The attached pair's noise modes, shown and locked as on the home page.
         let mut modes = Vec::new();
         let mut items = Vec::new();
-        if let Some(session) = self.connections.session() {
+        let session = self.connections.session();
+        if let Some(session) = &session {
             let s = session.state();
             if s.capabilities().intersects(DeviceCapabilities::LISTENING_MODE) {
                 for mode in NOISE_ORDER.into_iter().filter(|&m| noise_allowed(&s, m)) {
@@ -1398,6 +1402,7 @@ impl TrayApp {
                 }
             }
         }
+        let restart_audio = self.text("tray.restartAudio");
         let choice = tray_menu::show(
             self.host.handle(),
             &self.text("tray.open"),
@@ -1405,18 +1410,68 @@ impl TrayApp {
             startup_registration::is_enabled(),
             &self.text("tray.quit"),
             &items,
+            session.as_ref().map(|s| (restart_audio.as_str(), !s.is_completed() && self.can_restart_audio())),
         );
         log::info("ui", format!("tray menu choice {choice}"));
         match choice {
             tray_menu::OPEN => self.show_main(),
             tray_menu::STARTUP => self.toggle_startup_from_tray(),
             tray_menu::QUIT => self.exit(),
+            tray_menu::RESTART_AUDIO => {
+                if let Some(session) = session {
+                    self.restart_audio(session);
+                }
+            }
             _ => {
                 if let Some(&mode) = usize::try_from(choice - tray_menu::MODE_BASE).ok().and_then(|i| modes.get(i)) {
                     self.run_command(Box::new(move |s, ct| s.set_listening_mode(mode, ct)), Dirty::LISTENING_MODE);
                 }
             }
         }
+    }
+
+    fn can_restart_audio(&self) -> bool {
+        self.audio_restart.borrow().is_none() && !self.mic.capturing() && !self.mic.hands_free_in_use()
+    }
+
+    fn restart_audio(self: &Rc<Self>, session: Arc<AapSession>) {
+        if self.exiting.get() || session.is_completed() || !self.can_restart_audio() {
+            return;
+        }
+        let finished = Signal::new();
+        *self.audio_restart.borrow_mut() = Some(finished.clone());
+        let connections = self.connections.clone();
+        let mic = self.mic.clone();
+        let app = self.clone();
+        off_ui(
+            move || {
+                let address = session.address();
+                let ready = || {
+                    connections.session().is_some_and(|current| Arc::ptr_eq(&current, &session))
+                        && !session.is_completed()
+                        && !mic.capturing()
+                        && !mic.hands_free_in_use()
+                };
+                let mut profile_missing = false;
+                let result = native::reconnect_a2dp_if(address, || {
+                    if !ready() {
+                        return false;
+                    }
+                    profile_missing = !native::has_present_service_entry(address, &native::A2DP_SINK);
+                    !profile_missing && ready()
+                });
+                log::info("audio", format!("{}: manual stereo restart: {result:?}", mac::format(address)));
+                finished.try_set_result();
+                result.map(|codes| codes == (0, 0)).or(profile_missing.then_some(false))
+            },
+            move |result| {
+                app.audio_restart.borrow_mut().take();
+                if !app.exiting.get() && let Some(restarted) = result {
+                    let key = if restarted { "toast.audioRestarted" } else { "toast.audioRestartFailed" };
+                    app.show_notification("restartAudio", &app.text(key), &[]);
+                }
+            },
+        );
     }
 
     fn is_max(&self, address: u64) -> bool {
@@ -1484,9 +1539,11 @@ impl TrayApp {
         log::info("ui", "Windows is ending the session");
         crate::unregister_restart();
         let (ducker, mic, connections) = (self.ducker.clone(), self.mic.clone(), self.connections.clone());
+        let audio_restart = self.audio_restart.borrow().clone();
         let (done, finished) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             ducker.dispose();
+            wait_for_audio_restart(audio_restart, END_SESSION_LIMIT);
             mic.stop_stream_async();
             connections.dispose_async();
             let _ = done.send(());
@@ -1510,9 +1567,11 @@ impl TrayApp {
         self.destroy_main();
         let mic = self.mic.clone();
         let connections = self.connections.clone();
+        let audio_restart = self.audio_restart.borrow().clone();
         let app = self.clone();
         off_ui(
             move || {
+                wait_for_audio_restart(audio_restart, AUDIO_RESTART_EXIT_LIMIT);
                 mic.stop_stream_async();
                 // After the detach: the Mixer letting go of the mic earlier would START it again with low mic latency.
                 connections.dispose_async();
@@ -1532,6 +1591,12 @@ impl TrayApp {
                 ui_thread::quit();
             },
         );
+    }
+}
+
+fn wait_for_audio_restart(restart: Option<Signal>, timeout: Duration) {
+    if let Some(restart) = restart && restart.wait(Some(timeout)).is_err() {
+        log::warn("ui", "exit: stereo restart did not finish before shutdown");
     }
 }
 

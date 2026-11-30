@@ -13,6 +13,7 @@ use windows::{
 pub const OPEN: i32 = 1;
 pub const STARTUP: i32 = 2;
 pub const QUIT: i32 = 3;
+pub const RESTART_AUDIO: i32 = 4;
 /// Noise-control item `i` returns MODE_BASE + i.
 pub const MODE_BASE: i32 = 100;
 
@@ -55,7 +56,15 @@ pub fn flush_themes() {
 }
 
 /// Shows the menu at the cursor and returns the chosen command (0 = dismissed).
-pub fn show(owner: HWND, open: &str, startup: &str, startup_checked: bool, quit: &str, modes: &[ModeItem]) -> i32 {
+pub fn show(
+    owner: HWND,
+    open: &str,
+    startup: &str,
+    startup_checked: bool,
+    quit: &str,
+    modes: &[ModeItem],
+    restart_audio: Option<(&str, bool)>,
+) -> i32 {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return 0;
@@ -73,6 +82,11 @@ pub fn show(owner: HWND, open: &str, startup: &str, startup_checked: bool, quit:
             let _ = AppendMenuW(menu, flags, (MODE_BASE + i as i32) as usize, &HSTRING::from(label.as_str()));
         }
         if !modes.is_empty() {
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        }
+        if let Some((label, enabled)) = restart_audio {
+            let flags = MF_STRING | if enabled { MF_STRING } else { MF_GRAYED };
+            let _ = AppendMenuW(menu, flags, RESTART_AUDIO as usize, &HSTRING::from(label));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         }
         let _ = AppendMenuW(menu, MF_STRING, QUIT as usize, &HSTRING::from(quit));
