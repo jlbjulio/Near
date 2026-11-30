@@ -432,7 +432,12 @@ fn uninstall() -> i32 {
         return 1;
     }
     if service_exists() && sc(&["delete", SERVICE_NAME]) != 0 {
+        // Still installed: it runs again, as after a failed restore, so the PC and the retry see one state.
         Engine::set_uninstalling(false);
+        if let Err(e) = open_service(SERVICE_START).and_then(|s| start_service(&s)) {
+            eprintln!("service not started again: {e}");
+        }
+        eprintln!("the service could not be deleted: Near stays installed");
         return 1;
     }
     // usbip-win2 may stay installed for other devices.

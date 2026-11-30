@@ -1,17 +1,26 @@
-## Near 2.1.0
+## Near 2.1.1
 
-**Faster to start, easier to update, and a better mic.**
+**Polish for Near 2.1.** If you have Near 2.1.0, Near offers this update itself: click **Update now**.
 
-### New
+### Fixed in 2.1.1
+
+- The mic test no longer gets stuck when you close the window while it records, and it waits for your AirPods to switch back to stereo before playing your recording.
+- Pressing the mic mute hotkey twice quickly now mutes and unmutes as expected.
+- Near no longer unplugs USB devices that other apps share over usbip-win2.
+- A connection that drops while Near is opening it is no longer shown as connected.
+- If the uninstaller can't remove Near's service, Near keeps running normally so you can try again.
+- When someone uninstalls Near with another account's administrator password, that account's settings are left alone.
+
+### New in 2.1
 
 - **One-click updates:** when a new version is out, Near downloads it, checks that it really comes from Near, and installs it. You only confirm the Windows prompt.
-- **Windows notifications** for the things that need you, with buttons like Reconnect or Try again. What you missed while Near was hidden waits for you when you open it.
+- **Windows notifications** for the things that need you, with buttons like Reconnect or Try again. The ones you missed while Near was hidden wait for you when you open it.
 - **Mute your mic with a hotkey** (Win+Alt+M). Near shows when the mic is muted, even if you muted it somewhere else.
 - **Mic test:** record five seconds and hear how you sound with your noise suppression mode.
 - **Adaptive Audio level:** choose how much of the sound around you Adaptive lets through.
 - **The noise mode in the tray tooltip.**
 
-### Better
+### Better in 2.1
 
 - **Starts sooner after you sign in**, and Bluetooth is ready sooner after the PC boots.
 - **A lighter default mic model** that keeps up on more PCs. Near times each model on your PC before using it, steps down when one is too heavy, and switches without a click in your voice.
@@ -22,7 +31,7 @@
 - **Closes cleanly** when you sign out, shut down, or update, and gives your volume back.
 - **Easier with a screen reader and the keyboard:** Narrator reads Near's popups, and high contrast and "Always show scrollbars" are respected.
 
-### Safer
+### Safer in 2.1
 
 - Near never sends your Bluetooth chip vendor commands that could change it.
 - Uninstalling stops before removing anything if Windows' Bluetooth driver can't come back, so you always keep a working adapter. It also asks whether to keep your settings.
@@ -31,14 +40,14 @@
 
 ### Install
 
-1. Download **Near-2.1.0-setup.exe** and run it. It installs Near, its Bluetooth service, and the usbip-win2 USB drivers it needs.
+1. Download **Near-2.1.1-setup.exe** and run it. It installs Near, its Bluetooth service, and the usbip-win2 USB drivers it needs.
 2. Pair your AirPods once in **Windows Bluetooth settings**, then open Near from the Start menu.
 
 **Coming from Near 2.0?** Run the new setup; it keeps your settings. From now on Near updates itself.
 
 **Removing Near:** uninstall it from **Settings > Apps**; your Bluetooth adapter goes back to Windows' own driver.
 
-**Prefer the ZIP?** Install [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases), extract **Near-2.1.0-windows-x64.zip** to `C:\Program Files\Near`, and run `.\NearService.exe --install` there as administrator. The service runs from that folder, so keep it somewhere only administrators can change.
+**Prefer the ZIP?** Install [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases), extract **Near-2.1.1-windows-x64.zip** to `C:\Program Files\Near`, and run `.\NearService.exe --install` there as administrator. The service runs from that folder, so keep it somewhere only administrators can change.
 
 ### Compatibility
 

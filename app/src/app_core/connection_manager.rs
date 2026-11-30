@@ -1001,6 +1001,9 @@ impl ConnectionManager {
             Some("detached meanwhile".to_string())
         } else if self.get_idle(address) == IdleReason::UserDisconnected {
             Some("disconnected by the user meanwhile".to_string())
+        } else if stream.is_some() && !self.link.is_up(address) {
+            // A link-down decided while the open ran found no session to detach.
+            Some("link down meanwhile".to_string())
         } else {
             None
         };

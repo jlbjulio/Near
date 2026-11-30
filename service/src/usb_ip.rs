@@ -351,8 +351,12 @@ impl UsbIpServer {
     /// detaching): they would keep reconnecting, and one with a reused bus id could take a new attach.
     pub fn detach_stale() {
         let Some(text) = run(&usbip_exe(), "list imported devices", &["port"]) else { return };
-        let listening = listening_ports();
-        for port in stale_imports(&text, |p| listening.contains(&p)) {
+        let served = served_ports();
+        // An unreadable table would make every local import look stale.
+        if served.is_empty() {
+            return;
+        }
+        for port in stale_imports(&text, |p| served.contains(&p)) {
             UsbIpServer::detach(port);
         }
     }
@@ -773,9 +777,11 @@ fn peer_process(port: u16, client: &TcpStream) -> i32 {
         .map_or(-1, |row| row[5] as i32)
 }
 
-// Local TCP ports something listens on.
-fn listening_ports() -> Vec<u16> {
-    tcp_rows(TCP_TABLE_OWNER_PID_LISTENER).iter().map(|row| net_port(row[2])).collect()
+// Local TCP ports something listens on or still serves a connection from (a server may stop listening after its
+// only import was accepted).
+fn served_ports() -> Vec<u16> {
+    let rows = tcp_rows(TCP_TABLE_OWNER_PID_LISTENER).into_iter().chain(tcp_rows(TCP_TABLE_OWNER_PID_CONNECTIONS));
+    rows.map(|row| net_port(row[2])).collect()
 }
 
 fn net_port(value: u32) -> u16 {
