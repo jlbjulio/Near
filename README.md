@@ -22,7 +22,6 @@ Your AirPods, with their full controls, on Windows. A small, free companion that
 - **Low latency** for games and video.
 - **Mixer.** Play other inputs and outputs through your AirPods.
 - **Connects for you.** Take an earbud out of the case and Near connects your paired AirPods. With more than one pair, Near follows the one Windows plays on.
-- **Sound comes back on its own.** If your AirPods reconnect silent after you walk out of range, Near brings their audio back.
 - **Low battery reminder.** A short, silent popup, also for Samsung Galaxy Buds and other Bluetooth headphones that report their battery.
 - **Quiet while you play or watch.** No popups while a full-screen game, video, or presentation is open.
 - **In your language.** 54 languages, light or dark, with your Windows accent color if you like.
