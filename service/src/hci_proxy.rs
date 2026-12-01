@@ -2452,7 +2452,7 @@ mod tests {
     }
 
     fn refuse_both_rfcomm_requests(proxy: &HciProxy, st: &mut State, link: &Arc<Link>) {
-        let request_id = *st.ls_ref(&link).ids.keys().next().unwrap();
+        let request_id = *st.ls_ref(link).ids.keys().next().unwrap();
         let [cid_low, cid_high] = st.ls_ref(link).decline.as_ref().unwrap().local_cid.to_le_bytes();
         proxy.on_signaling_locked(st, link, &[0x02, 7, 4, 0, RFCOMM_PSM as u8, 0, 0x40, 0]);
         proxy.on_signaling_locked(st, link, &[0x03, request_id, 8, 0, 0, 0, cid_low, cid_high, 4, 0, 0, 0]);
