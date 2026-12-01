@@ -1618,8 +1618,9 @@ impl HciProxy {
             }
         } else if code == 0x02 && d.len() >= 4 {
             // refuses_rfcomm_locked said so: "PSM not supported", Windows never sees the request.
+            // Waiting too: the ACL pipe may deliver their request before the event pipe's Encryption Change.
             if let Some(decline) = st.ls(link).decline.as_mut()
-                && decline.step == DeclineStep::Connecting
+                && matches!(decline.step, DeclineStep::Waiting | DeclineStep::Connecting)
                 && decline.gateway.is_none()
             {
                 decline.peer_rfcomm_refused = true;
@@ -1718,6 +1719,8 @@ impl HciProxy {
         if !ls.encrypted
             || ls.decline.is_some()
             || !ls.windows_rfcomm.is_empty()
+            || !ls.rfcomm_requests.is_empty()
+            || !ls.rfcomm_answered.is_empty()
             || ls.call_audio
             || ls.mic_streaming
             || ls.mic_reported
@@ -2456,6 +2459,38 @@ mod tests {
         let [cid_low, cid_high] = st.ls_ref(link).decline.as_ref().unwrap().local_cid.to_le_bytes();
         proxy.on_signaling_locked(st, link, &[0x02, 7, 4, 0, RFCOMM_PSM as u8, 0, 0x40, 0]);
         proxy.on_signaling_locked(st, link, &[0x03, request_id, 8, 0, 0, 0, cid_low, cid_high, 4, 0, 0, 0]);
+    }
+
+    #[test]
+    fn startup_decline_retries_when_the_airpods_request_comes_before_encryption() {
+        let proxy = HciProxy::new();
+        let link = Link::new(1, 0x1122_3344_5566, false);
+        let mut st = proxy.lock();
+        st.add_link(link.clone());
+        st.ls(&link).decline = Some(HandsFreeDecline::new(next_cid_locked(&mut st), 7, None));
+        proxy.on_signaling_locked(&mut st, &link, &[0x02, 7, 4, 0, RFCOMM_PSM as u8, 0, 0x40, 0]);
+        st.ls(&link).encrypted = true;
+        proxy.connect_decline_locked(&mut st, &link);
+        let request_id = *st.ls_ref(&link).ids.keys().next().unwrap();
+        let [cid_low, cid_high] = st.ls_ref(&link).decline.as_ref().unwrap().local_cid.to_le_bytes();
+        proxy.on_signaling_locked(&mut st, &link, &[0x03, request_id, 8, 0, 0, 0, cid_low, cid_high, 4, 0, 0, 0]);
+        assert_eq!(st.ls_ref(&link).startup_decline_retry, StartupDeclineRetry::Pending(7));
+    }
+
+    #[test]
+    fn startup_decline_retry_is_skipped_while_windows_opens_rfcomm() {
+        let proxy = HciProxy::new();
+        let link = Link::new(1, 0x1122_3344_5566, false);
+        let mut st = proxy.lock();
+        st.add_link(link.clone());
+        let ls = st.ls(&link);
+        ls.encrypted = true;
+        ls.startup_decline_retry = StartupDeclineRetry::Pending(7);
+        ls.rfcomm_requests.insert(9, 0x0050);
+
+        proxy.retry_startup_decline_locked(&mut st, &link, |_, _| true);
+        assert_eq!(st.ls_ref(&link).startup_decline_retry, StartupDeclineRetry::Used);
+        assert!(st.ls_ref(&link).decline.is_none());
     }
 
     #[test]
