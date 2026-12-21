@@ -6,7 +6,7 @@ use std::{
     net::{Shutdown, TcpStream},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, Weak,
-        atomic::{AtomicBool, AtomicI64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering},
     },
     thread::{self, JoinHandle, ThreadId},
     time::{Duration, Instant},
@@ -52,6 +52,25 @@ const MAX_VOICE_FAILURES: i32 = 20;
 
 // Distinct vendor writes logged per session; a driver writing many registers would otherwise fill the log.
 const MAX_LOGGED_VENDOR_WRITES: usize = 64;
+
+// Windows reads HCI events without a pause: once its request for them was answered, the next one arrives within
+// milliseconds. None for this long (or a reply it does not take, or a request not handled, for this long) means the
+// USB/IP connection stopped: every Bluetooth device then stays "connected" and dead until the virtual adapter is
+// plugged in again.
+const STALL_MS: i64 = 10_000;
+const WATCH_INTERVAL: Duration = Duration::from_secs(2);
+// A link still running this long after its connection was closed has a thread stuck for good: the process ends and
+// the service's recovery starts it again.
+const STUCK_EXIT: Duration = Duration::from_secs(30);
+
+// What the request loop is doing, for the stall's log line.
+const WAITING: u8 = 0;
+const UNLINKING: u8 = 1;
+const READING: u8 = 2;
+const COMMAND: u8 = 3;
+const SET_INTERFACE: u8 = 4;
+const CALL_AUDIO: u8 = 5;
+const QUEUEING: u8 = 6;
 
 #[derive(Debug, PartialEq)]
 enum VendorAction {
@@ -210,6 +229,36 @@ impl PipeQueue {
     }
 }
 
+/// Windows' requests for HCI events: how many wait for one, and when the last was answered with none left waiting
+/// (0 = one waits, Windows cancelled its last one, or it never asked).
+#[derive(Default)]
+struct EventRequests {
+    waiting: i32,
+    answered_at: i64,
+}
+
+impl EventRequests {
+    fn asked(&mut self) {
+        self.waiting += 1;
+        self.answered_at = 0;
+    }
+
+    // `answered`: it got an event. A cancelled or failed one says nothing: Windows stops asking on its own then
+    // (sleep, the adapter turned off).
+    fn done(&mut self, answered: bool, now: i64) {
+        self.waiting = (self.waiting - 1).max(0);
+        if self.waiting == 0 {
+            self.answered_at = if answered { now } else { 0 };
+        }
+    }
+
+    // How long Windows has not asked again since its last request was answered; 0 while one waits or it stopped
+    // asking on its own.
+    fn silent_ms(&self, now: i64) -> i64 {
+        if self.answered_at == 0 { 0 } else { now - self.answered_at }
+    }
+}
+
 /// Fields under the iso lock. The mutex is only for Rust: it is taken briefly while holding `iso_lock`, never across a
 /// call that may come back here (IsoPipe submit or close).
 #[derive(Default)]
@@ -295,12 +344,23 @@ pub struct RadioLink {
     // Vendor writes answered in place, by setup packet (each logged once).
     vendor_writes_logged: Mutex<HashSet<u64>>,
     reset_requested: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
+    on_stall: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     // Windows' HCI commands that arrived, and those the control worker got to (sent or cancelled).
     commands_arrived: AtomicI64,
     commands_run: AtomicI64,
     // The proxy's latest link (any thread).
     voice_wanted: Mutex<Option<Arc<VoiceLinkInfo>>>,
     voice_parse: Mutex<VoiceParse>,
+    // The stall watch: Windows' requests for events, the reply being written (0 = none) and the last one written, what
+    // the request loop does and since when, the PC asleep, the connection closed for a stall, and `run` done.
+    events: Mutex<EventRequests>,
+    sending_since: AtomicI64,
+    replied_at: AtomicI64,
+    loop_stage: AtomicU8,
+    loop_since: AtomicI64,
+    asleep: AtomicBool,
+    stalled: AtomicBool,
+    ended: AtomicBool,
 }
 
 impl RadioLink {
@@ -327,6 +387,7 @@ impl RadioLink {
             uhw_logged: AtomicBool::new(false),
             vendor_writes_logged: Mutex::new(HashSet::new()),
             reset_requested: Mutex::new(Vec::new()),
+            on_stall: Mutex::new(None),
             commands_arrived: AtomicI64::new(0),
             commands_run: AtomicI64::new(0),
             voice_wanted: Mutex::new(None),
@@ -340,6 +401,14 @@ impl RadioLink {
                 status: [0; 4],
                 bytes: 0,
             }),
+            events: Mutex::new(EventRequests::default()),
+            sending_since: AtomicI64::new(0),
+            replied_at: AtomicI64::new(0),
+            loop_stage: AtomicU8::new(WAITING),
+            loop_since: AtomicI64::new(tick_count64()),
+            asleep: AtomicBool::new(false),
+            stalled: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
         })
     }
 
@@ -349,17 +418,118 @@ impl RadioLink {
         self.reset_requested.lock().unwrap().push(handler);
     }
 
+    /// Sets what runs on the stall watch's thread when Windows' side of the connection stopped (see STALL_MS), before
+    /// the connection is closed.
+    pub fn set_on_stall(&self, handler: Box<dyn Fn() + Send + Sync>) {
+        *self.on_stall.lock().unwrap() = Some(handler);
+    }
+
     /// Set once a WinUSB transfer failed because the radio is gone.
     pub fn device_lost(&self) -> bool {
         self.lost.load(Ordering::SeqCst)
+    }
+
+    /// Set once the connection was closed because Windows' side of it stopped (see STALL_MS).
+    pub fn stalled(&self) -> bool {
+        self.stalled.load(Ordering::SeqCst)
+    }
+
+    /// The PC goes to sleep or woke up. Asleep, Windows stops asking for events, which is no stall; after the wake it
+    /// gets the whole STALL_MS again.
+    pub fn set_asleep(&self, asleep: bool) {
+        if !asleep {
+            let mut events = self.events.lock().unwrap();
+            if events.answered_at != 0 {
+                events.answered_at = tick_count64();
+            }
+        }
+        self.asleep.store(asleep, Ordering::SeqCst);
     }
 
     fn state(&self) -> MutexGuard<'_, IsoState> {
         self.iso.lock().unwrap()
     }
 
+    fn at(&self, stage: u8) {
+        self.loop_stage.store(stage, Ordering::SeqCst);
+        self.loop_since.store(tick_count64(), Ordering::SeqCst);
+    }
+
+    // One of Windows' requests for HCI events is over. Called before its reply goes out: the next request can follow
+    // the reply at once.
+    fn event_request_done(&self, answered: bool) {
+        self.events.lock().unwrap().done(answered, tick_count64());
+    }
+
+    // Every WATCH_INTERVAL until the link ended: Windows' side stopped (see STALL_MS) closes the USB/IP connection,
+    // which ends the session, and the engine starts the next one on a virtual adapter plugged in again.
+    fn watch(link: Weak<RadioLink>) {
+        loop {
+            thread::sleep(WATCH_INTERVAL);
+            let Some(link) = link.upgrade() else { return };
+            if link.ended.load(Ordering::SeqCst) {
+                return;
+            }
+            if link.asleep.load(Ordering::SeqCst) {
+                continue;
+            }
+            let now = tick_count64();
+            let silent = link.events.lock().unwrap().silent_ms(now);
+            let sending = link.sending_since.load(Ordering::SeqCst);
+            let stage = link.loop_stage.load(Ordering::SeqCst);
+            let why = if silent > STALL_MS {
+                format!("Windows asked for no HCI events for {silent} ms after its last request for them was answered")
+            } else if sending != 0 && now - sending > STALL_MS {
+                format!("Windows has not taken a reply for {} ms", now - sending)
+            } else if stage != WAITING && now - link.loop_since.load(Ordering::SeqCst) > STALL_MS {
+                // Every step of the request loop but the wait for a request takes milliseconds, 2 s at most.
+                "the request loop is stuck".to_string()
+            } else {
+                continue;
+            };
+            let stage = match stage {
+                WAITING => "waits for a request",
+                UNLINKING => "unlinks a request",
+                READING => "reads a request's data",
+                COMMAND => "passes an HCI command to the proxy",
+                SET_INTERFACE => "sets an interface",
+                CALL_AUDIO => "submits call audio",
+                _ => "queues a request",
+            };
+            let replied = link.replied_at.load(Ordering::SeqCst);
+            log::warn(
+                "radio",
+                format!(
+                    "{why}: closing the USB/IP connection, so the virtual adapter is plugged in again (the request loop \
+                     {stage} since {} ms, last reply {}, {} requests pending, command unanswered for {} ms)",
+                    now - link.loop_since.load(Ordering::SeqCst),
+                    if replied == 0 { "none".to_string() } else { format!("{} ms ago", now - replied) },
+                    link.live.lock().unwrap().len(),
+                    link.hci.unanswered_ms()
+                ),
+            );
+            link.stalled.store(true, Ordering::SeqCst);
+            if let Some(handler) = link.on_stall.lock().unwrap().as_ref() {
+                handler();
+            }
+            link.dispose();
+            let closed = Instant::now();
+            while !link.ended.load(Ordering::SeqCst) {
+                if closed.elapsed() > STUCK_EXIT {
+                    log::warn("radio", "the link did not end after its connection was closed: ending the service process");
+                    log::flush();
+                    std::process::exit(1);
+                }
+                thread::sleep(Duration::from_millis(250));
+            }
+            return;
+        }
+    }
+
     /// Serves Windows' requests on the caller's thread until the device is detached, lost or disposed.
     pub fn run(&self) {
+        let watched = self.me.clone();
+        let _ = thread::Builder::new().name("stall watch".into()).spawn(move || RadioLink::watch(watched));
         let me = self.me.clone();
         self.hci.set_sender(Some(Box::new(move |urb: Arc<Urb>| {
             if let Some(link) = me.upgrade() {
@@ -399,6 +569,7 @@ impl RadioLink {
         self.hci.set_command_sender(None);
         self.hci.set_sender(None);
         self.stop();
+        self.ended.store(true, Ordering::SeqCst);
     }
 
     /// Closes the USB/IP connection: `run` ends. Any thread.
@@ -409,12 +580,14 @@ impl RadioLink {
     fn run_loop(&self) -> io::Result<()> {
         let mut header = [0u8; 48];
         loop {
+            self.at(WAITING);
             (&self.client).read_exact(&mut header)?;
             let cmd = usb_ip::u32(&header, 0);
             let seq = usb_ip::u32(&header, 4);
             let dir = usb_ip::u32(&header, 12);
             let ep = usb_ip::u32(&header, 16);
             if cmd == usb_ip::CMD_UNLINK {
+                self.at(UNLINKING);
                 self.unlink(seq, usb_ip::u32(&header, 20))?;
                 continue;
             }
@@ -426,6 +599,7 @@ impl RadioLink {
             if !usb_ip::submit_size_ok(length, packets) {
                 return Err(io::Error::other(format!("USB/IP request too large ({length} bytes, {packets} packets)")));
             }
+            self.at(READING);
             let data = if dir == 0 && length > 0 { self.read_n(length as usize)? } else { Vec::new() };
             let pipe = (ep | if dir == 1 { 0x80 } else { 0 }) as u8;
             if packets != usb_ip::NO_ISO && packets > 0 {
@@ -444,6 +618,7 @@ impl RadioLink {
                     start_frame: usb_ip::u32(&header, 28),
                     ..Default::default()
                 });
+                self.at(CALL_AUDIO);
                 self.submit_iso(iu);
                 continue;
             }
@@ -454,6 +629,7 @@ impl RadioLink {
                 with_setup[8..].copy_from_slice(&data);
                 let mut held = false;
                 if header[40] == 0x20 {
+                    self.at(COMMAND);
                     self.hci.rewrite_command(&mut with_setup[8..]);
                     held = self.hci.on_command(&data);
                     self.commands_arrived.fetch_add(1, Ordering::SeqCst);
@@ -466,8 +642,13 @@ impl RadioLink {
             if ep == 0 && header[40] == 0x01 && header[41] == 0x0B {
                 // SET_INTERFACE runs here, before the iso URBs Windows sends right after it: queued behind other control
                 // transfers it would come too late, and the first call audio URBs would fail without bandwidth.
+                self.at(SET_INTERFACE);
                 self.execute(0, &urb)?;
                 continue;
+            }
+            self.at(QUEUEING);
+            if urb.pipe == self.event_pipe {
+                self.events.lock().unwrap().asked();
             }
             self.queue(urb.pipe).add(urb);
         }
@@ -481,7 +662,11 @@ impl RadioLink {
 
     fn send(&self, frame: &[u8]) -> io::Result<()> {
         let _write = self.write.lock().unwrap();
-        (&self.client).write_all(frame)
+        self.sending_since.store(tick_count64(), Ordering::SeqCst);
+        let sent = (&self.client).write_all(frame);
+        self.replied_at.store(tick_count64(), Ordering::SeqCst);
+        self.sending_since.store(0, Ordering::SeqCst);
+        sent
     }
 
     fn unlink(&self, seq: u32, victim: u32) -> io::Result<()> {
@@ -642,6 +827,9 @@ impl RadioLink {
                 self.commands_run.fetch_add(1, Ordering::SeqCst);
             }
             if u.cancelled.load(Ordering::SeqCst) {
+                if pipe == self.event_pipe {
+                    self.event_request_done(false);
+                }
                 self.live.lock().unwrap().remove(&u.seq);
                 continue;
             }
@@ -755,10 +943,16 @@ impl RadioLink {
             if taken {
                 self.hci.put_back(pipe == self.event_pipe, &result, ended);
             }
+            if pipe == self.event_pipe {
+                self.event_request_done(false);
+            }
             self.live.lock().unwrap().remove(&u.seq);
             return Ok(()); // RET_UNLINK already sent, no RET_SUBMIT
         }
         *completed = true;
+        if pipe == self.event_pipe {
+            self.event_request_done(status == 0);
+        }
         // actual_length of an OUT transfer stays as the device reported it; only IN data may have been filtered.
         self.send(&usb_ip::ret(
             u.seq,
@@ -1526,6 +1720,30 @@ fn add_cvsd_lead(downlink: &mut Vec<u8>, handle: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_answered_event_request_with_none_waiting_counts_as_silence() {
+        let mut events = EventRequests::default();
+        // Windows never asked, or waits for an event: no silence however long.
+        assert_eq!(events.silent_ms(50_000), 0);
+        events.asked();
+        assert_eq!(events.silent_ms(50_000), 0);
+        // Answered and not asked again.
+        events.done(true, 1_000);
+        assert_eq!(events.silent_ms(12_000), 11_000);
+        events.asked();
+        assert_eq!(events.silent_ms(12_000), 0);
+        // Cancelled by Windows, or failed: it stopped asking on its own.
+        events.done(false, 13_000);
+        assert_eq!(events.silent_ms(50_000), 0);
+        // Two waiting: the first answer leaves one, and a cancelled last one clears the silence.
+        events.asked();
+        events.asked();
+        events.done(true, 14_000);
+        assert_eq!(events.silent_ms(50_000), 0);
+        events.done(false, 15_000);
+        assert_eq!(events.silent_ms(50_000), 0);
+    }
 
     #[test]
     fn vendor_writes_never_reach_the_chip() {
