@@ -357,6 +357,9 @@ impl Engine {
     pub fn on_suspend(&self) {
         log::info("engine", "going to sleep");
         self.suspended.store(true, Ordering::SeqCst);
+        if let Some(link) = lock(&self.link).as_ref() {
+            link.set_asleep(true);
+        }
     }
 
     /// After a wake, re-plugs the virtual adapter: always for a Realtek one, else only if the adapter lost its
@@ -369,6 +372,7 @@ impl Engine {
             log::info("engine", "resumed from sleep: no session running");
             return;
         };
+        watched.set_asleep(false);
         if self.hci.manufacturer() == Some(REALTEK_MANUFACTURER) {
             // Realtek controllers drop their firmware in sleep unless armed for remote wake, which WinUSB does not
             // do, and still answer from ROM: Realtek's driver loads it again on a fresh virtual adapter.
@@ -814,6 +818,9 @@ impl Engine {
                     me.on_reset_requested(&adapter, &weak_link);
                 }
             }));
+            // As on stop: usbip-win2 takes long to unplug a device whose connection was only closed, and attaches no
+            // other meanwhile.
+            current.set_on_stall(Box::new(move || UsbIpServer::detach(attached_port)));
             // On stop, a clean detach first, which also ends the connection.
             let _on_stop = {
                 let current = current.clone();
@@ -846,6 +853,7 @@ impl Engine {
             match link {
                 None => "adapter removed by Windows",
                 Some(l) if l.device_lost() => "radio lost",
+                Some(l) if l.stalled() => "USB/IP connection stalled",
                 Some(_) => "USB/IP connection closed",
             }
         }
