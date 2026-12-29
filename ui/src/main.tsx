@@ -61,12 +61,15 @@ const built = new Map<PageName, Built>();
 let requested: PageName = 'home';
 let shown: PageName | null = null;
 let navDir = 0;
+// The pages Back left, most recent last: where Forward (mouse button, Alt+Right) goes. Opening a page empties it.
+const forwardPages: PageName[] = [];
 
 const schedule = createFrame(() => {
   render();
 });
 const ctx: Ctx = {
   go: (page) => {
+    forwardPages.length = 0;
     requested = page;
     navDir = 1;
     ctx.update('page');
@@ -80,8 +83,22 @@ const back = (): void => {
   if (!shown) {
     return;
   }
+  if (ROUTES[shown].parent) {
+    forwardPages.push(shown);
+  }
   requested = ROUTES[shown].parent ?? 'home';
   navDir = -1;
+  ctx.update('page');
+};
+const forward = (): void => {
+  const page = forwardPages.pop();
+  // Only from the page Back went to: the app can have replaced it meanwhile (no devices, restart needed).
+  if (!page || ROUTES[page].parent !== shown) {
+    forwardPages.length = 0;
+    return;
+  }
+  requested = page;
+  navDir = 1;
   ctx.update('page');
 };
 
@@ -327,9 +344,33 @@ const onMessage = (msg: HostToMain): void => {
 };
 listen<HostToMain>(onMessage);
 
+const canGoBack = (): boolean => !!shown && !!ROUTES[shown].parent;
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && shown && ROUTES[shown].parent) {
+  if (e.key === 'Escape' && canGoBack()) {
     back();
+  } else if (e.key === 'BrowserBack' || (e.altKey && e.key === 'ArrowLeft')) {
+    e.preventDefault();
+    if (canGoBack()) {
+      back();
+    }
+  } else if (
+    e.key === 'BrowserForward' ||
+    (e.altKey && e.key === 'ArrowRight')
+  ) {
+    e.preventDefault();
+    forward();
+  }
+});
+// The mouse's back and forward buttons (3 and 4).
+document.addEventListener('mouseup', (e) => {
+  if (e.button === 3) {
+    e.preventDefault();
+    if (canGoBack()) {
+      back();
+    }
+  } else if (e.button === 4) {
+    e.preventDefault();
+    forward();
   }
 });
 
