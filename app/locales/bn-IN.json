@@ -277,6 +277,8 @@
     "windows.startupDesc": "সাইন ইন করলে সিস্টেম ট্রে-তে খোলে।",
     "windows.speakerSwitch": "স্বয়ংক্রিয়ভাবে অডিও বদলান",
     "windows.speakerSwitchDesc": "AirPods কানে পরলে শব্দ সেগুলোতে পাঠায়, আর খুলে ফেললে আবার আপনার স্পিকারে ফিরিয়ে আনে।",
+    "windows.speakerResume": "স্পিকারে চালানো অব্যাহত রাখুন",
+    "windows.speakerResumeDesc": "AirPods খুলে ফেললে শব্দ স্পিকারে চলে গেলে, প্লেব্যাক বিরতিতে না থেকে সেখানেই আবার চালু হয়।",
     "windows.casePopup": "কেস পপআপ",
     "windows.casePopupDesc": "কাছাকাছি কেস খুললে আপনার AirPods দেখায়। কোনো গেম বা প্রেজেন্টেশন ফুল স্ক্রিনে চললে লুকানো থাকে।",
     "windows.lowBatteryAlert": "কম ব্যাটারির সতর্কতা",

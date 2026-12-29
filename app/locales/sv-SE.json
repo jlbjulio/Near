@@ -277,6 +277,8 @@
     "windows.startupDesc": "Öppnas i meddelandefältet när du loggar in.",
     "windows.speakerSwitch": "Växla ljud automatiskt",
     "windows.speakerSwitchDesc": "Flyttar ljudet till dina AirPods när du sätter i dem och tillbaka till högtalarna när du tar ut dem.",
+    "windows.speakerResume": "Fortsätt spela upp i högtalarna",
+    "windows.speakerResumeDesc": "När du tar ut dina AirPods och ljudet flyttas till högtalarna fortsätter uppspelningen där i stället för att förbli pausad.",
     "windows.casePopup": "Popup när etuiet öppnas",
     "windows.casePopupDesc": "Visar dina AirPods när du öppnar etuiet i närheten. Visas inte medan ett spel eller en presentation körs i helskärm.",
     "windows.lowBatteryAlert": "Varning vid låg batterinivå",

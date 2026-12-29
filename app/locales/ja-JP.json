@@ -277,6 +277,8 @@
     "windows.startupDesc": "サインインすると、通知領域で起動します。",
     "windows.speakerSwitch": "オーディオを自動で切り替え",
     "windows.speakerSwitchDesc": "AirPodsを耳に装着すると音声をAirPodsに切り替え、外すとスピーカーに戻します。",
+    "windows.speakerResume": "スピーカーで再生を続ける",
+    "windows.speakerResumeDesc": "AirPodsを外して音声がスピーカーに切り替わったとき、一時停止のままにせず、スピーカーで再生を再開します。",
     "windows.casePopup": "ケースのポップアップ",
     "windows.casePopupDesc": "近くでケースを開けると、AirPodsを表示します。ゲームやプレゼンテーションが全画面表示のときは表示しません。",
     "windows.lowBatteryAlert": "バッテリー残量低下の通知",

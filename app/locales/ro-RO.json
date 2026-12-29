@@ -277,6 +277,8 @@
     "windows.startupDesc": "Se deschide în zona de notificare când vă conectați.",
     "windows.speakerSwitch": "Comutare automată a sunetului",
     "windows.speakerSwitchDesc": "Mută sunetul pe căștile AirPods când le puneți și înapoi pe difuzoare când le scoateți.",
+    "windows.speakerResume": "Continuă redarea pe difuzoare",
+    "windows.speakerResumeDesc": "Când scoateți căștile AirPods și sunetul trece pe difuzoare, redarea continuă acolo în loc să rămână în pauză.",
     "windows.casePopup": "Fereastră la deschiderea casetei",
     "windows.casePopupDesc": "Afișează căștile AirPods când deschideți caseta în apropiere. Rămâne ascunsă cât timp un joc sau o prezentare rulează pe ecran complet.",
     "windows.lowBatteryAlert": "Alertă de baterie scăzută",

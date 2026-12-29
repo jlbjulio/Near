@@ -277,6 +277,8 @@
     "windows.startupDesc": "سائن ان کرنے پر ٹرے میں کھلتا ہے۔",
     "windows.speakerSwitch": "آڈیو خودکار طور پر تبدیل کریں",
     "windows.speakerSwitchDesc": "جب آپ AirPods پہنتے ہیں تو آواز ان پر منتقل کرتا ہے، اور جب اتارتے ہیں تو واپس آپ کے اسپیکرز پر۔",
+    "windows.speakerResume": "اسپیکرز پر چلانا جاری رکھیں",
+    "windows.speakerResumeDesc": "جب آپ AirPods اتارتے ہیں اور آواز آپ کے اسپیکرز پر منتقل ہوتی ہے تو پلے بیک رکا رہنے کے بجائے وہیں دوبارہ شروع ہو جاتا ہے۔",
     "windows.casePopup": "کیس پاپ اپ",
     "windows.casePopupDesc": "قریب میں کیس کھولنے پر آپ کے AirPods دکھاتا ہے۔ جب کوئی گیم یا پریزنٹیشن فل اسکرین ہو تو چھپا رہتا ہے۔",
     "windows.lowBatteryAlert": "کم بیٹری کا الرٹ",

@@ -117,6 +117,16 @@ export const createWindowsSettings = (ctx: Ctx): Page => {
     onChange: (value) => {
       store.speakerSwitch = value;
       post({ type: 'setSpeakerSwitch', value });
+      setHidden(speakerResume.row, !value);
+    },
+  });
+  const speakerResume = createSwitchRow({
+    id: 'speakerResumeTitle',
+    title: 'windows.speakerResume',
+    desc: 'windows.speakerResumeDesc',
+    onChange: (value) => {
+      store.speakerResume = value;
+      post({ type: 'setSpeakerResume', value });
     },
   });
   const casePopup = createSwitchRow({
@@ -219,6 +229,7 @@ export const createWindowsSettings = (ctx: Ctx): Page => {
           </button>
           {startup.row}
           {speakerSwitch.row}
+          {speakerResume.row}
           {casePopup.row}
           {lowBatteryAlert.row}
           <div class="n-row n-row--stack">
@@ -323,6 +334,8 @@ export const createWindowsSettings = (ctx: Ctx): Page => {
     setHidden(latencyMicHdNote, !d.host.lowLatencyMic || !hdVoiceOn);
     setChecked(startup.input, store.startup);
     setChecked(speakerSwitch.input, store.speakerSwitch);
+    setChecked(speakerResume.input, store.speakerResume);
+    setHidden(speakerResume.row, !store.speakerSwitch);
     setChecked(casePopup.input, store.casePopup);
     setChecked(lowBatteryAlert.input, store.lowBatteryAlert);
     theme.set(getTheme());

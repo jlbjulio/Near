@@ -277,6 +277,8 @@
     "windows.startupDesc": "Prisijungus atidaroma sistemos dėkle.",
     "windows.speakerSwitch": "Automatiškai perjungti garsą",
     "windows.speakerSwitchDesc": "Įsidėjus „AirPods“ garsas perjungiamas į jas, o išėmus grąžinamas į garsiakalbius.",
+    "windows.speakerResume": "Tęsti atkūrimą per garsiakalbius",
+    "windows.speakerResumeDesc": "Kai išėmus „AirPods“ garsas perjungiamas į garsiakalbius, atkūrimas tęsiamas ten, o ne lieka pristabdytas.",
     "windows.casePopup": "Iškylantysis langas atidarius dėklą",
     "windows.casePopupDesc": "Parodo jūsų „AirPods“, kai netoliese atidarote dėklą. Nerodomas, kol žaidimas ar pristatymas rodomas visame ekrane.",
     "windows.lowBatteryAlert": "Įspėjimas apie senkantį akumuliatorių",

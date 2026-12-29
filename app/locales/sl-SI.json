@@ -277,6 +277,8 @@
     "windows.startupDesc": "Ob vpisu se odpre v območju za obvestila.",
     "windows.speakerSwitch": "Samodejno preklapljaj zvok",
     "windows.speakerSwitchDesc": "Ko si nadenete slušalke AirPods, preusmeri zvok vanje, ko jih snamete, pa nazaj v zvočnike.",
+    "windows.speakerResume": "Nadaljuj predvajanje na zvočnikih",
+    "windows.speakerResumeDesc": "Ko snamete slušalke AirPods in se zvok preusmeri v zvočnike, se predvajanje tam nadaljuje, namesto da ostane začasno ustavljeno.",
     "windows.casePopup": "Okno ob odprtju škatlice",
     "windows.casePopupDesc": "Prikaže vaše slušalke AirPods, ko v bližini odprete škatlico. Ne prikaže se, ko je igra ali predstavitev v celozaslonskem načinu.",
     "windows.lowBatteryAlert": "Opozorilo o skoraj prazni bateriji",

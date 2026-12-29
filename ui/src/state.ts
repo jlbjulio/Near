@@ -82,6 +82,7 @@ export const store = {
   micTest: null as MicTestPhase | null,
   startup: false,
   speakerSwitch: true,
+  speakerResume: false,
   lowBatteryAlert: true,
   casePopup: true,
   firstRun: false,
@@ -294,6 +295,7 @@ export const apply = (msg: HostToMain): void => {
     case 'init':
       store.startup = msg.startup;
       store.speakerSwitch = msg.speakerSwitch;
+      store.speakerResume = msg.speakerResume;
       store.lowBatteryAlert = msg.lowBatteryAlert;
       store.casePopup = msg.casePopup;
       store.firstRun = msg.firstRun;

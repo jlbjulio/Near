@@ -277,6 +277,8 @@
     "windows.startupDesc": "Bejelentkezéskor az értesítési területen indul el.",
     "windows.speakerSwitch": "Automatikus hangváltás",
     "windows.speakerSwitchDesc": "A hangot az AirPodsra irányítja, amikor a fülébe teszi, és vissza a hangszórókra, amikor kiveszi.",
+    "windows.speakerResume": "Lejátszás folytatása a hangszórókon",
+    "windows.speakerResumeDesc": "Amikor kiveszi az AirPodsot, és a hang átkerül a hangszórókra, a lejátszás ott folytatódik, ahelyett hogy szüneteltetve maradna.",
     "windows.casePopup": "Felugró ablak a tok nyitásakor",
     "windows.casePopupDesc": "Megjeleníti az AirPodsot, amikor a közelben kinyitja a tokot. Rejtve marad, amíg egy játék vagy bemutató teljes képernyőn fut.",
     "windows.lowBatteryAlert": "Értesítés alacsony töltöttségről",

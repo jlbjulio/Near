@@ -277,6 +277,8 @@
     "windows.startupDesc": "เปิดในถาดระบบเมื่อคุณลงชื่อเข้าใช้",
     "windows.speakerSwitch": "สลับเสียงอัตโนมัติ",
     "windows.speakerSwitchDesc": "ย้ายเสียงไปที่ AirPods เมื่อคุณใส่ และกลับไปที่ลำโพงเมื่อคุณถอดออก",
+    "windows.speakerResume": "เล่นต่อบนลำโพง",
+    "windows.speakerResumeDesc": "เมื่อคุณถอด AirPods และเสียงย้ายไปที่ลำโพง การเล่นจะดำเนินต่อที่นั่นแทนที่จะหยุดชั่วคราวค้างไว้",
     "windows.casePopup": "ป๊อปอัปเมื่อเปิดเคส",
     "windows.casePopupDesc": "แสดง AirPods ของคุณเมื่อคุณเปิดเคสใกล้ๆ จะไม่แสดงขณะที่เกมหรืองานนำเสนอเปิดแบบเต็มหน้าจอ",
     "windows.lowBatteryAlert": "แจ้งเตือนแบตเตอรี่เหลือน้อย",

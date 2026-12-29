@@ -277,6 +277,8 @@
     "windows.startupDesc": "Mở trong khay hệ thống khi bạn đăng nhập.",
     "windows.speakerSwitch": "Tự động chuyển âm thanh",
     "windows.speakerSwitchDesc": "Chuyển âm thanh sang AirPods khi bạn đeo vào và trở lại loa khi bạn tháo ra.",
+    "windows.speakerResume": "Tiếp tục phát trên loa",
+    "windows.speakerResumeDesc": "Khi bạn tháo AirPods và âm thanh chuyển sang loa, nội dung sẽ tiếp tục phát ở đó thay vì vẫn tạm dừng.",
     "windows.casePopup": "Cửa sổ khi mở hộp sạc",
     "windows.casePopupDesc": "Hiển thị AirPods khi bạn mở hộp sạc ở gần. Không hiện khi trò chơi hoặc bản trình bày đang ở chế độ toàn màn hình.",
     "windows.lowBatteryAlert": "Cảnh báo pin yếu",

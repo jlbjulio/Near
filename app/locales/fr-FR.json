@@ -277,6 +277,8 @@
     "windows.startupDesc": "S’ouvre dans la zone de notification quand vous vous connectez.",
     "windows.speakerSwitch": "Basculer l’audio automatiquement",
     "windows.speakerSwitchDesc": "Fait passer le son sur vos AirPods quand vous les mettez, puis sur vos haut-parleurs quand vous les retirez.",
+    "windows.speakerResume": "Poursuivre la lecture sur les haut-parleurs",
+    "windows.speakerResumeDesc": "Quand vous retirez vos AirPods et que le son passe sur vos haut-parleurs, la lecture y reprend au lieu de rester en pause.",
     "windows.casePopup": "Fenêtre à l’ouverture du boîtier",
     "windows.casePopupDesc": "Affiche vos AirPods quand vous ouvrez le boîtier à proximité. Reste masquée pendant un jeu ou une présentation en plein écran.",
     "windows.lowBatteryAlert": "Alerte de batterie faible",

@@ -277,6 +277,8 @@
     "windows.startupDesc": "Opens in the tray when you sign in.",
     "windows.speakerSwitch": "Switch audio automatically",
     "windows.speakerSwitchDesc": "Moves sound to your AirPods when you put them in, and back to your speakers when you take them out.",
+    "windows.speakerResume": "Keep playing on your speakers",
+    "windows.speakerResumeDesc": "When taking your AirPods out moves sound to your speakers, playback resumes there instead of staying paused.",
     "windows.casePopup": "Case popup",
     "windows.casePopupDesc": "Shows your AirPods when you open the case nearby. Stays hidden while a game or presentation is full screen.",
     "windows.lowBatteryAlert": "Low battery alert",

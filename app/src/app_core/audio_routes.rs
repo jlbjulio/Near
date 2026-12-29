@@ -292,6 +292,8 @@ struct Router {
     last: String,
     // Role -> the pair's endpoint last seen as that role's default.
     direct: HashMap<i32, String>,
+    // Taking the pair off moved a role to the speakers; the caller clears it.
+    moved: bool,
 }
 
 impl Router {
@@ -329,6 +331,7 @@ impl Router {
             {
                 self.previous.insert(role.0, headset.id.clone());
                 self.last = target.id.clone();
+                self.moved = true;
             }
         }
     }
@@ -623,7 +626,15 @@ impl AudioRouting {
         let preferred = [ui.speakers_id.as_deref(), before.as_deref()];
         let preferred = &preferred[..];
         match session.filter(|_| linked) {
-            Some(session) => pass.router.update(ears_of(&session), &pair, &outputs, preferred, &mut routes),
+            Some(session) => {
+                pass.router.update(ears_of(&session), &pair, &outputs, preferred, &mut routes);
+                // The automatic pause stopped the players as the pair came off; with the sound on the speakers they
+                // can play on.
+                if std::mem::take(&mut pass.router.moved) && ui.speaker_resume {
+                    let resumed = crate::audio::ear_pause::media_resume_paused();
+                    log::info("routes", format!("moved to the speakers: resume -> {resumed}"));
+                }
+            }
             None => pass.router.previous.clear(),
         }
         pass.router.disconnected(&pair, &outputs, preferred, &mut routes);
@@ -777,6 +788,23 @@ mod tests {
         router.update([Some(true); 2], &pair, &outputs, &[], &mut routes);
         assert_eq!(routes.current(eConsole).as_deref(), Some("sonar"));
         assert_eq!(routes.writes.len(), 1);
+    }
+
+    #[test]
+    fn only_a_switch_to_the_speakers_is_reported_as_a_move() {
+        let (pair, outputs, mut routes) = fixture();
+        let mut router = Router::default();
+        // The pair is not the default: nothing moves.
+        router.update([Some(false); 2], &pair, &outputs, &[], &mut routes);
+        assert!(!router.moved);
+        routes.defaults.insert(eConsole.0, "pods".into());
+        router.update([Some(true), Some(false)], &pair, &outputs, &[], &mut routes);
+        assert!(!router.moved);
+        router.update([Some(false); 2], &pair, &outputs, &[], &mut routes);
+        assert!(std::mem::take(&mut router.moved));
+        // Back to the pair is not a move to the speakers.
+        router.update([Some(true); 2], &pair, &outputs, &[], &mut routes);
+        assert!(!router.moved);
     }
 
     #[test]

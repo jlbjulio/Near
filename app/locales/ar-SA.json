@@ -277,6 +277,8 @@
     "windows.startupDesc": "يفتح في علبة النظام عند تسجيل الدخول.",
     "windows.speakerSwitch": "تبديل الصوت تلقائيًا",
     "windows.speakerSwitchDesc": "ينقل الصوت إلى AirPods عند وضعها في أذنيك، ويعيده إلى مكبرات الصوت عند إخراجها.",
+    "windows.speakerResume": "متابعة التشغيل على مكبرات الصوت",
+    "windows.speakerResumeDesc": "عند إخراج AirPods وانتقال الصوت إلى مكبرات الصوت، يُستأنف التشغيل هناك بدلًا من أن يبقى متوقفًا مؤقتًا.",
     "windows.casePopup": "نافذة العلبة المنبثقة",
     "windows.casePopupDesc": "تعرض AirPods عند فتح العلبة بالقرب منك. تبقى مخفية أثناء تشغيل لعبة أو عرض تقديمي في وضع ملء الشاشة.",
     "windows.lowBatteryAlert": "تنبيه انخفاض البطارية",

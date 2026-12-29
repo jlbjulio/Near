@@ -277,6 +277,8 @@
     "windows.startupDesc": "Si apre nell'area di notifica quando accedi.",
     "windows.speakerSwitch": "Cambia audio automaticamente",
     "windows.speakerSwitchDesc": "Sposta l'audio sugli AirPods quando li indossi e di nuovo sugli altoparlanti quando li togli.",
+    "windows.speakerResume": "Continua la riproduzione sugli altoparlanti",
+    "windows.speakerResumeDesc": "Quando togli gli AirPods e l'audio passa agli altoparlanti, la riproduzione riprende lì invece di restare in pausa.",
     "windows.casePopup": "Popup della custodia",
     "windows.casePopupDesc": "Mostra gli AirPods quando apri la custodia nelle vicinanze. Resta nascosto mentre un gioco o una presentazione è a schermo intero.",
     "windows.lowBatteryAlert": "Avviso batteria scarica",

@@ -95,6 +95,8 @@ pub struct UiPrefs {
     pub speaker_switch: bool,
     /// Endpoint ID of the speakers for `speaker_switch`; None = the first speakers Windows lists.
     pub speakers_id: Option<String>,
+    /// Playback paused by taking the pair off resumes when `speaker_switch` moves the sound to the speakers.
+    pub speaker_resume: bool,
     /// Tray notification when a part's battery runs low.
     pub low_battery_alert: bool,
     /// The popup when the case opens nearby.
@@ -114,6 +116,7 @@ impl Default for UiPrefs {
             mixer_hide_disabled: false,
             speaker_switch: true,
             speakers_id: None,
+            speaker_resume: false,
             low_battery_alert: true,
             case_popup: true,
         }
@@ -980,6 +983,7 @@ fn load_ui(value: &Value) -> JResult<UiPrefs> {
         mixer_hide_disabled: init_prop(map, "mixerHideDisabled", read_bool)?,
         speaker_switch: init_prop(map, "speakerSwitch", |v| read_bool(v).map(Some))?.unwrap_or(defaults.speaker_switch),
         speakers_id: init_prop(map, "speakersId", read_string)?,
+        speaker_resume: init_prop(map, "speakerResume", read_bool)?,
         low_battery_alert: init_prop(map, "lowBatteryAlert", |v| read_bool(v).map(Some))?
             .unwrap_or(defaults.low_battery_alert),
         case_popup: init_prop(map, "casePopup", |v| read_bool(v).map(Some))?.unwrap_or(defaults.case_popup),
@@ -998,6 +1002,7 @@ fn ui_to_json(ui: &UiPrefs) -> Value {
         "mixerHideDisabled": ui.mixer_hide_disabled,
         "speakerSwitch": ui.speaker_switch,
         "speakersId": ui.speakers_id,
+        "speakerResume": ui.speaker_resume,
         "lowBatteryAlert": ui.low_battery_alert,
         "casePopup": ui.case_popup,
     })
@@ -1552,7 +1557,14 @@ mod tests {
         let loaded = load_ui(&json!({})).unwrap();
         assert!(loaded.speaker_switch && loaded.low_battery_alert && loaded.case_popup);
         assert_eq!(loaded.speakers_id, None);
-        let prefs = UiPrefs { speaker_switch: false, speakers_id: Some("id".into()), case_popup: false, ..UiPrefs::default() };
+        assert!(!loaded.speaker_resume);
+        let prefs = UiPrefs {
+            speaker_switch: false,
+            speakers_id: Some("id".into()),
+            speaker_resume: true,
+            case_popup: false,
+            ..UiPrefs::default()
+        };
         assert_eq!(load_ui(&ui_to_json(&prefs)).unwrap(), prefs);
     }
 

@@ -277,6 +277,8 @@
     "windows.startupDesc": "साइन इन करने पर ट्रे में खुलता है।",
     "windows.speakerSwitch": "ऑडियो अपने-आप बदलें",
     "windows.speakerSwitchDesc": "AirPods पहनने पर साउंड उनमें भेजता है, और निकालने पर वापस आपके स्पीकर में।",
+    "windows.speakerResume": "स्पीकर पर चलाना जारी रखें",
+    "windows.speakerResumeDesc": "AirPods निकालने पर जब साउंड आपके स्पीकर में चला जाता है, तो प्लेबैक रुका रहने के बजाय वहीं फिर से शुरू हो जाता है।",
     "windows.casePopup": "केस पॉपअप",
     "windows.casePopupDesc": "पास में केस खोलने पर आपके AirPods दिखाता है। कोई गेम या प्रेज़ेंटेशन फ़ुल स्क्रीन में हो, तो छिपा रहता है।",
     "windows.lowBatteryAlert": "कम बैटरी की चेतावनी",

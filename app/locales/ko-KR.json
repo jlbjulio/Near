@@ -277,6 +277,8 @@
     "windows.startupDesc": "로그인하면 트레이에서 실행됩니다.",
     "windows.speakerSwitch": "오디오 자동 전환",
     "windows.speakerSwitchDesc": "AirPods을 착용하면 소리를 AirPods으로 보내고, 빼면 다시 스피커로 돌려보냅니다.",
+    "windows.speakerResume": "스피커에서 계속 재생",
+    "windows.speakerResumeDesc": "AirPods을 빼서 소리가 스피커로 넘어가면, 일시 정지 상태로 두지 않고 스피커에서 재생을 이어갑니다.",
     "windows.casePopup": "케이스 팝업",
     "windows.casePopupDesc": "근처에서 케이스를 열면 AirPods을 표시합니다. 게임이나 프레젠테이션이 전체 화면일 때는 표시되지 않습니다.",
     "windows.lowBatteryAlert": "배터리 부족 알림",

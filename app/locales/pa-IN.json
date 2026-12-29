@@ -277,6 +277,8 @@
     "windows.startupDesc": "ਸਾਈਨ ਇਨ ਕਰਨ 'ਤੇ ਟ੍ਰੇ ਵਿੱਚ ਖੁੱਲ੍ਹਦਾ ਹੈ।",
     "windows.speakerSwitch": "ਆਡੀਓ ਆਪਣੇ-ਆਪ ਬਦਲੋ",
     "windows.speakerSwitchDesc": "AirPods ਕੰਨਾਂ ਵਿੱਚ ਪਾਉਣ 'ਤੇ ਆਵਾਜ਼ ਉਹਨਾਂ ਵਿੱਚ ਭੇਜਦਾ ਹੈ, ਅਤੇ ਕੱਢਣ 'ਤੇ ਵਾਪਸ ਸਪੀਕਰਾਂ 'ਤੇ ਲੈ ਆਉਂਦਾ ਹੈ।",
+    "windows.speakerResume": "ਸਪੀਕਰਾਂ 'ਤੇ ਚਲਾਉਣਾ ਜਾਰੀ ਰੱਖੋ",
+    "windows.speakerResumeDesc": "AirPods ਕੱਢਣ 'ਤੇ ਜਦੋਂ ਆਵਾਜ਼ ਸਪੀਕਰਾਂ 'ਤੇ ਚਲੀ ਜਾਂਦੀ ਹੈ, ਤਾਂ ਪਲੇਬੈਕ ਰੁਕਿਆ ਰਹਿਣ ਦੀ ਬਜਾਏ ਉੱਥੇ ਮੁੜ ਸ਼ੁਰੂ ਹੋ ਜਾਂਦਾ ਹੈ।",
     "windows.casePopup": "ਕੇਸ ਪੌਪਅੱਪ",
     "windows.casePopupDesc": "ਨੇੜੇ ਕੇਸ ਖੋਲ੍ਹਣ 'ਤੇ ਤੁਹਾਡੇ AirPods ਦਿਖਾਉਂਦਾ ਹੈ। ਗੇਮ ਜਾਂ ਪੇਸ਼ਕਾਰੀ ਪੂਰੀ ਸਕ੍ਰੀਨ 'ਤੇ ਹੋਣ ਦੌਰਾਨ ਲੁਕਿਆ ਰਹਿੰਦਾ ਹੈ।",
     "windows.lowBatteryAlert": "ਘੱਟ ਬੈਟਰੀ ਦੀ ਚੇਤਾਵਨੀ",

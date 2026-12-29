@@ -277,6 +277,8 @@
     "windows.startupDesc": "Opent in het systeemvak wanneer je je aanmeldt.",
     "windows.speakerSwitch": "Audio automatisch wisselen",
     "windows.speakerSwitchDesc": "Zet het geluid over naar je AirPods als je ze indoet, en terug naar je luidsprekers als je ze uitdoet.",
+    "windows.speakerResume": "Blijven afspelen op je luidsprekers",
+    "windows.speakerResumeDesc": "Als je je AirPods uitdoet en het geluid naar je luidsprekers gaat, wordt het afspelen daar hervat in plaats van gepauzeerd te blijven.",
     "windows.casePopup": "Pop-up bij openen van de case",
     "windows.casePopupDesc": "Toont je AirPods als je de case in de buurt opent. Blijft verborgen als een game of presentatie op volledig scherm staat.",
     "windows.lowBatteryAlert": "Melding bij lage batterij",

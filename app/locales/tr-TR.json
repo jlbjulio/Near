@@ -277,6 +277,8 @@
     "windows.startupDesc": "Oturum açtığınızda sistem tepsisinde açılır.",
     "windows.speakerSwitch": "Sesi otomatik olarak değiştir",
     "windows.speakerSwitchDesc": "AirPods'unuzu taktığınızda sesi onlara, çıkardığınızda yeniden hoparlörlerinize aktarır.",
+    "windows.speakerResume": "Hoparlörlerde çalmaya devam et",
+    "windows.speakerResumeDesc": "AirPods'unuzu çıkardığınızda ses hoparlörlerinize aktarılınca, oynatma duraklatılmış kalmak yerine orada sürer.",
     "windows.casePopup": "Kutu açılır penceresi",
     "windows.casePopupDesc": "Kutuyu yakında açtığınızda AirPods'unuzu gösterir. Bir oyun veya sunum tam ekrandayken gizli kalır.",
     "windows.lowBatteryAlert": "Düşük pil uyarısı",

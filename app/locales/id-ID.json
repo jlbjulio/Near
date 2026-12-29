@@ -277,6 +277,8 @@
     "windows.startupDesc": "Terbuka di baki sistem saat Anda masuk.",
     "windows.speakerSwitch": "Alihkan audio otomatis",
     "windows.speakerSwitchDesc": "Memindahkan suara ke AirPods saat Anda memakainya, dan kembali ke speaker saat Anda melepasnya.",
+    "windows.speakerResume": "Lanjutkan pemutaran di speaker",
+    "windows.speakerResumeDesc": "Saat Anda melepas AirPods dan suara pindah ke speaker, pemutaran dilanjutkan di sana alih-alih tetap dijeda.",
     "windows.casePopup": "Popup casing",
     "windows.casePopupDesc": "Menampilkan AirPods Anda saat Anda membuka casing di dekat PC. Tetap tersembunyi saat game atau presentasi sedang dalam layar penuh.",
     "windows.lowBatteryAlert": "Peringatan baterai lemah",

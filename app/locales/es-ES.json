@@ -298,6 +298,8 @@
     "windows.startupDesc": "Se abre en la bandeja del sistema al iniciar sesión.",
     "windows.speakerSwitch": "Cambiar el audio automáticamente",
     "windows.speakerSwitchDesc": "Pasa el sonido a tus AirPods cuando te los pones y de vuelta a tus altavoces cuando te los quitas.",
+    "windows.speakerResume": "Seguir reproduciendo en los altavoces",
+    "windows.speakerResumeDesc": "Cuando te quitas los AirPods y el sonido pasa a tus altavoces, la reproducción continúa ahí en lugar de quedarse en pausa.",
     "windows.casePopup": "Aviso al abrir el estuche",
     "windows.casePopupDesc": "Muestra tus AirPods cuando abres el estuche cerca. No aparece mientras un juego o una presentación está en pantalla completa.",
     "windows.lowBatteryAlert": "Aviso de batería baja",

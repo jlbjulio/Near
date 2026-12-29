@@ -277,6 +277,7 @@ type MainInit = { type: 'init' } & Labels &
     windowsLanguageName: string;
     startup: boolean;
     speakerSwitch: boolean;
+    speakerResume: boolean;
     lowBatteryAlert: boolean;
     casePopup: boolean;
     firstRun: boolean;
@@ -341,6 +342,7 @@ export type MainToHost =
         | 'setAccent'
         | 'setStartup'
         | 'setSpeakerSwitch'
+        | 'setSpeakerResume'
         | 'setLowBatteryAlert'
         | 'setCasePopup'
         | 'setMixerEnabled'

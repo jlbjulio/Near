@@ -277,6 +277,8 @@
     "windows.startupDesc": "Po přihlášení se otevře v oznamovací oblasti.",
     "windows.speakerSwitch": "Automaticky přepínat zvuk",
     "windows.speakerSwitchDesc": "Když si AirPods nasadíte, přepne do nich zvuk, a když je vyndáte, vrátí ho do reproduktorů.",
+    "windows.speakerResume": "Pokračovat v přehrávání z reproduktorů",
+    "windows.speakerResumeDesc": "Když AirPods vyndáte a zvuk se přepne do reproduktorů, přehrávání tam pokračuje, místo aby zůstalo pozastavené.",
     "windows.casePopup": "Okno při otevření pouzdra",
     "windows.casePopupDesc": "Zobrazí vaše AirPods, když poblíž otevřete pouzdro. Neukáže se, když je hra nebo prezentace na celou obrazovku.",
     "windows.lowBatteryAlert": "Upozornění na slabou baterii",

@@ -277,6 +277,8 @@
     "windows.startupDesc": "Avautuu ilmaisinalueelle, kun kirjaudut sisään.",
     "windows.speakerSwitch": "Vaihda äänilaite automaattisesti",
     "windows.speakerSwitchDesc": "Siirtää äänen AirPods-kuulokkeisiin, kun laitat ne korviisi, ja takaisin kaiuttimiin, kun otat ne pois.",
+    "windows.speakerResume": "Jatka toistoa kaiuttimista",
+    "windows.speakerResumeDesc": "Kun otat AirPods-kuulokkeet pois ja ääni siirtyy kaiuttimiin, toisto jatkuu niissä sen sijaan, että se jäisi taukotilaan.",
     "windows.casePopup": "Kotelon ponnahdusikkuna",
     "windows.casePopupDesc": "Näyttää AirPods-kuulokkeet, kun avaat kotelon lähellä. Pysyy piilossa, kun peli tai esitys on koko näytön tilassa.",
     "windows.lowBatteryAlert": "Akku vähissä -ilmoitus",

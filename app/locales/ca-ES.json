@@ -277,6 +277,8 @@
     "windows.startupDesc": "S'obre a la safata quan inicies la sessió.",
     "windows.speakerSwitch": "Canvia l'àudio automàticament",
     "windows.speakerSwitchDesc": "Passa el so als AirPods quan te'ls poses i el torna als altaveus quan te'ls treus.",
+    "windows.speakerResume": "Continua la reproducció als altaveus",
+    "windows.speakerResumeDesc": "Quan et treus els AirPods i el so passa als altaveus, la reproducció continua allà en lloc de quedar-se en pausa.",
     "windows.casePopup": "Avís en obrir l'estoig",
     "windows.casePopupDesc": "Mostra els AirPods quan obres l'estoig a prop. No apareix mentre un joc o una presentació està en pantalla completa.",
     "windows.lowBatteryAlert": "Avís de bateria baixa",

@@ -277,6 +277,8 @@
     "windows.startupDesc": "Wird bei der Anmeldung im Infobereich geöffnet.",
     "windows.speakerSwitch": "Audio automatisch umschalten",
     "windows.speakerSwitchDesc": "Leitet den Ton auf Ihre AirPods um, wenn Sie sie einsetzen, und zurück auf Ihre Lautsprecher, wenn Sie sie herausnehmen.",
+    "windows.speakerResume": "Wiedergabe über die Lautsprecher fortsetzen",
+    "windows.speakerResumeDesc": "Wenn Sie Ihre AirPods herausnehmen und der Ton auf Ihre Lautsprecher umgeleitet wird, läuft die Wiedergabe dort weiter, statt pausiert zu bleiben.",
     "windows.casePopup": "Ladecase-Popup",
     "windows.casePopupDesc": "Zeigt Ihre AirPods an, wenn Sie das Ladecase in der Nähe öffnen. Bleibt ausgeblendet, solange ein Spiel oder eine Präsentation im Vollbild läuft.",
     "windows.lowBatteryAlert": "Warnung bei schwacher Batterie",

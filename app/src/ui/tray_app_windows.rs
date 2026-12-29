@@ -358,6 +358,7 @@ impl TrayApp {
             {
                 let prefs = self.prefs.borrow();
                 w.write_boolean("speakerSwitch", prefs.speaker_switch);
+                w.write_boolean("speakerResume", prefs.speaker_resume);
                 w.write_boolean("lowBatteryAlert", prefs.low_battery_alert);
                 w.write_boolean("casePopup", prefs.case_popup);
             }

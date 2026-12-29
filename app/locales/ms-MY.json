@@ -277,6 +277,8 @@
     "windows.startupDesc": "Dibuka di dulang sistem apabila anda mendaftar masuk.",
     "windows.speakerSwitch": "Tukar audio secara automatik",
     "windows.speakerSwitchDesc": "Mengalihkan bunyi ke AirPods anda apabila anda memakainya, dan kembali ke pembesar suara apabila anda menanggalkannya.",
+    "windows.speakerResume": "Teruskan main pada pembesar suara",
+    "windows.speakerResumeDesc": "Apabila anda menanggalkan AirPods dan bunyi beralih ke pembesar suara, main balik disambung di sana dan tidak kekal dijeda.",
     "windows.casePopup": "Tetingkap timbul bekas",
     "windows.casePopupDesc": "Menunjukkan AirPods anda apabila anda membuka bekas berdekatan. Kekal tersembunyi semasa permainan atau persembahan dalam skrin penuh.",
     "windows.lowBatteryAlert": "Amaran bateri rendah",

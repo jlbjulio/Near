@@ -359,11 +359,12 @@ impl TrayApp {
             }
             "openBluetoothSettings" => launch("ms-settings:bluetooth"),
             "retryBluetooth" => self.service.retry(),
-            "setSpeakerSwitch" | "setLowBatteryAlert" | "setCasePopup" => {
+            "setSpeakerSwitch" | "setSpeakerResume" | "setLowBatteryAlert" | "setCasePopup" => {
                 if let Some(on) = as_bool(value) {
                     let mut prefs = self.prefs.borrow().clone();
                     match m.r#type.as_str() {
                         "setSpeakerSwitch" => prefs.speaker_switch = on,
+                        "setSpeakerResume" => prefs.speaker_resume = on,
                         "setLowBatteryAlert" => prefs.low_battery_alert = on,
                         _ => prefs.case_popup = on,
                     }

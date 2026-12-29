@@ -277,6 +277,8 @@
     "windows.startupDesc": "Otvara se u području obavijesti kad se prijavite.",
     "windows.speakerSwitch": "Automatski prebaci zvuk",
     "windows.speakerSwitchDesc": "Prebacuje zvuk na slušalice AirPods kad ih stavite u uši, a natrag na zvučnike kad ih izvadite.",
+    "windows.speakerResume": "Nastavi reprodukciju na zvučnicima",
+    "windows.speakerResumeDesc": "Kad izvadite slušalice AirPods i zvuk se prebaci na zvučnike, reprodukcija se ondje nastavlja umjesto da ostane pauzirana.",
     "windows.casePopup": "Skočni prozor kutijice",
     "windows.casePopupDesc": "Prikazuje slušalice AirPods kad u blizini otvorite kutijicu. Ostaje skriven dok je igra ili prezentacija na cijelom zaslonu.",
     "windows.lowBatteryAlert": "Upozorenje o slaboj bateriji",

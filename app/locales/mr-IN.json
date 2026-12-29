@@ -277,6 +277,8 @@
     "windows.startupDesc": "तुम्ही साइन इन केल्यावर सूचना क्षेत्रात उघडते.",
     "windows.speakerSwitch": "ऑडिओ आपोआप बदला",
     "windows.speakerSwitchDesc": "AirPods कानात घातल्यावर आवाज त्यांच्याकडे वळवते, आणि काढल्यावर पुन्हा स्पीकरवर आणते.",
+    "windows.speakerResume": "स्पीकरवर प्ले सुरू ठेवा",
+    "windows.speakerResumeDesc": "AirPods काढल्यावर आवाज स्पीकरवर गेल्यास, प्लेबॅक थांबलेला न राहता तिथेच पुन्हा सुरू होतो.",
     "windows.casePopup": "केस पॉपअप",
     "windows.casePopupDesc": "जवळ केस उघडल्यावर तुमचे AirPods दाखवते. गेम किंवा प्रेझेंटेशन पूर्ण स्क्रीनवर असताना लपलेले राहते.",
     "windows.lowBatteryAlert": "कमी बॅटरीची सूचना",

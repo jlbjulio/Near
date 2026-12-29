@@ -277,6 +277,8 @@
     "windows.startupDesc": "登入時在系統匣中開啟。",
     "windows.speakerSwitch": "自動切換音訊",
     "windows.speakerSwitchDesc": "戴上 AirPods 時將聲音切換到 AirPods，取下時切回喇叭。",
+    "windows.speakerResume": "在喇叭上繼續播放",
+    "windows.speakerResumeDesc": "取下 AirPods、聲音切回喇叭時，會在喇叭上繼續播放，而不是保持暫停。",
     "windows.casePopup": "充電盒彈出視窗",
     "windows.casePopupDesc": "在附近打開充電盒時顯示你的 AirPods。遊戲或簡報以全螢幕顯示時不會彈出。",
     "windows.lowBatteryAlert": "低電量提醒",

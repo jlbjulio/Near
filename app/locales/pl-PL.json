@@ -277,6 +277,8 @@
     "windows.startupDesc": "Otwiera się w zasobniku po zalogowaniu.",
     "windows.speakerSwitch": "Automatycznie przełączaj dźwięk",
     "windows.speakerSwitchDesc": "Przenosi dźwięk na słuchawki AirPods, gdy je założysz, i z powrotem na głośniki, gdy je zdejmiesz.",
+    "windows.speakerResume": "Kontynuuj odtwarzanie na głośnikach",
+    "windows.speakerResumeDesc": "Gdy zdejmiesz słuchawki AirPods i dźwięk przejdzie na głośniki, odtwarzanie jest tam wznawiane, zamiast pozostawać wstrzymane.",
     "windows.casePopup": "Okienko po otwarciu etui",
     "windows.casePopupDesc": "Pokazuje słuchawki AirPods, gdy otworzysz etui w pobliżu. Nie pojawia się, gdy gra lub prezentacja działa na pełnym ekranie.",
     "windows.lowBatteryAlert": "Powiadomienie o niskim poziomie baterii",

@@ -277,6 +277,8 @@
     "windows.startupDesc": "נפתח במגש המערכת בעת הכניסה ל-Windows.",
     "windows.speakerSwitch": "החלפת שמע אוטומטית",
     "windows.speakerSwitchDesc": "מעביר את הצליל ל-AirPods כשמכניסים אותן לאוזניים, ובחזרה לרמקולים כשמוציאים אותן.",
+    "windows.speakerResume": "המשך ניגון ברמקולים",
+    "windows.speakerResumeDesc": "כשמוציאים את ה-AirPods והצליל עובר לרמקולים, הניגון ממשיך שם במקום להישאר מושהה.",
     "windows.casePopup": "חלון קופץ בפתיחת המארז",
     "windows.casePopupDesc": "מציג את ה-AirPods כשפותחים את המארז בקרבת מקום. לא מופיע כשמשחק או מצגת מוצגים במסך מלא.",
     "windows.lowBatteryAlert": "התראה על סוללה חלשה",
