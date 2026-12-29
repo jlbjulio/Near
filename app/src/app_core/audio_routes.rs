@@ -286,7 +286,7 @@ fn selected_headset<'a>(outputs: &'a [Endpoint], pair: &Pair, current: Option<&s
 
 #[derive(Default)]
 struct Router {
-    // Role -> the pair's endpoint it was switched away from.
+    // Role -> the pair's endpoint it was switched away from. Kept while the pair is away.
     previous: HashMap<i32, String>,
     // The speakers it was switched to.
     last: String,
@@ -303,9 +303,10 @@ impl Router {
         if ears.contains(&Some(true)) && !self.previous.is_empty() {
             self.previous.retain(|role, id| {
                 let role = ERole(*role);
-                if routes.current(role).as_deref() != Some(&self.last)
-                    || !outputs.iter().any(|e| e.id == self.last && !is_virtual(e))
-                {
+                // The role goes back from any speakers, not only the ones Near picked: Windows moves it between them
+                // by itself (an HDMI output that comes back takes it). A mixer or another headset is the user's choice.
+                let current = routes.current(role);
+                if !outputs.iter().any(|e| Some(e.id.as_str()) == current.as_deref() && is_speaker_target(e, pair)) {
                     return false;
                 }
                 // The ear report can arrive before Windows finishes activating the output.
@@ -354,8 +355,11 @@ impl Router {
             if let Some(target) = speakers(outputs, pair, preferred)
                 && routes.select(role, &target.id)
             {
-                self.direct.remove(&key);
-                self.previous.remove(&key);
+                // Windows now takes the speakers for the user's choice and does not go back to the pair by itself.
+                if let Some(id) = self.direct.remove(&key) {
+                    self.previous.insert(key, id);
+                    self.last = target.id.clone();
+                }
             }
         }
     }
@@ -429,7 +433,7 @@ struct Pass {
     saved_idle: bool,
     linked: bool,
     restore_until: Option<Instant>,
-    // The real output that was Windows' default while the pair was away: where its sound goes back to.
+    // The speakers last seen as Windows' default, other than by Near's own switch: where the pair's sound goes back to.
     before: Option<String>,
 }
 
@@ -598,15 +602,18 @@ impl AudioRouting {
             pass.saved = ConnectionRoutes::capture(&pair, &outputs, &routes);
             pass.saved_idle = !devices.iter().any(|d| d.link_up);
             pass.restore_until = None;
-            if let Some(id) = routes.current(eConsole)
-                && outputs.iter().any(|e| e.id == id && is_speaker_target(e, &pair))
-            {
-                pass.before = Some(id);
-            }
         } else if !pass.linked {
             pass.restore_until = Some(Instant::now() + RESTORE_WINDOW);
         }
         pass.linked = linked;
+        // The speakers in use, with the pair away or linked. Speakers Near switched to itself are not taken: picked
+        // for want of any, they would stay the ones to go back to.
+        if let Some(id) = routes.current(eConsole)
+            && (pass.router.previous.is_empty() || id != pass.router.last)
+            && outputs.iter().any(|e| e.id == id && is_speaker_target(e, &pair))
+        {
+            pass.before = Some(id);
+        }
         if pass.restore_until.is_some_and(|until| Instant::now() < until) {
             pass.saved.restore(&pair, &outputs, &mut routes);
         } else if pass.restore_until.take().is_some() {
@@ -622,9 +629,9 @@ impl AudioRouting {
         let before = pass.before.clone();
         let preferred = [ui.speakers_id.as_deref(), before.as_deref()];
         let preferred = &preferred[..];
-        match session.filter(|_| linked) {
-            Some(session) => pass.router.update(ears_of(&session), &pair, &outputs, preferred, &mut routes),
-            None => pass.router.previous.clear(),
+        // A pair that went away keeps the roles Near moved to the speakers: they go back when it is worn again.
+        if let Some(session) = session.filter(|_| linked) {
+            pass.router.update(ears_of(&session), &pair, &outputs, preferred, &mut routes);
         }
         pass.router.disconnected(&pair, &outputs, preferred, &mut routes);
         Ok(())
@@ -819,6 +826,65 @@ mod tests {
         assert_eq!(routes.current(eConsole).as_deref(), Some("speakers"));
         assert_eq!(routes.current(eMultimedia).as_deref(), Some("sonar"));
         assert_eq!(routes.writes.len(), 1);
+    }
+
+    #[test]
+    fn a_pair_taken_off_and_disconnected_gets_its_role_back_when_worn_again() {
+        let (pair, mut outputs, mut routes) = fixture();
+        routes.defaults.insert(eConsole.0, "pods".into());
+        let mut router = Router::default();
+        router.update([Some(false); 2], &pair, &outputs, &[], &mut routes);
+        // The link drops (AirPods Max in the Smart Case) and comes back; the output is active a little later.
+        outputs[1].state = 8;
+        router.disconnected(&pair, &outputs, &[], &mut routes);
+        router.update([Some(true); 2], &pair, &outputs, &[], &mut routes);
+        assert_eq!(routes.current(eConsole).as_deref(), Some("speakers"));
+        outputs[1].state = DEVICE_STATE_ACTIVE.0;
+        router.update([Some(true); 2], &pair, &outputs, &[], &mut routes);
+        assert_eq!(routes.current(eConsole).as_deref(), Some("pods"));
+    }
+
+    #[test]
+    fn a_pair_that_disconnected_while_selected_gets_its_role_back_when_worn_again() {
+        let (pair, mut outputs, mut routes) = fixture();
+        routes.defaults.insert(eConsole.0, "pods".into());
+        let mut router = Router::default();
+        router.disconnected(&pair, &outputs, &[], &mut routes);
+        outputs[1].state = 8;
+        router.disconnected(&pair, &outputs, &[], &mut routes);
+        assert_eq!(routes.current(eConsole).as_deref(), Some("speakers"));
+        outputs[1].state = DEVICE_STATE_ACTIVE.0;
+        // Back but not worn: the speakers stay.
+        router.update([Some(false); 2], &pair, &outputs, &[], &mut routes);
+        assert_eq!(routes.current(eConsole).as_deref(), Some("speakers"));
+        router.update([Some(true); 2], &pair, &outputs, &[], &mut routes);
+        assert_eq!(routes.current(eConsole).as_deref(), Some("pods"));
+    }
+
+    #[test]
+    fn the_role_goes_back_from_speakers_windows_moved_it_to() {
+        let (pair, mut outputs, mut routes) = fixture();
+        outputs.push(Endpoint { id: "monitor".into(), name: "Monitor".into(), state: DEVICE_STATE_ACTIVE.0, ..Default::default() });
+        routes.defaults.insert(eConsole.0, "pods".into());
+        let mut router = Router::default();
+        router.update([Some(false); 2], &pair, &outputs, &[], &mut routes);
+        assert_eq!(routes.current(eConsole).as_deref(), Some("speakers"));
+        routes.defaults.insert(eConsole.0, "monitor".into());
+        router.update([Some(true); 2], &pair, &outputs, &[], &mut routes);
+        assert_eq!(routes.current(eConsole).as_deref(), Some("pods"));
+    }
+
+    #[test]
+    fn a_role_the_user_moved_while_the_pair_was_away_stays() {
+        let (pair, mut outputs, mut routes) = fixture();
+        routes.defaults.insert(eConsole.0, "pods".into());
+        let mut router = Router::default();
+        router.update([Some(false); 2], &pair, &outputs, &[], &mut routes);
+        outputs[1].state = 8;
+        routes.defaults.insert(eConsole.0, "sonar".into());
+        outputs[1].state = DEVICE_STATE_ACTIVE.0;
+        router.update([Some(true); 2], &pair, &outputs, &[], &mut routes);
+        assert_eq!(routes.current(eConsole).as_deref(), Some("sonar"));
     }
 
     #[test]

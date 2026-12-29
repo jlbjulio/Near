@@ -37,7 +37,7 @@ use windows::{
             },
             KernelStreaming::{
                 IKsControl, KSIDENTIFIER, KSIDENTIFIER_0, KSIDENTIFIER_0_0, KSPROPERTY_BTAUDIO,
-                KSPROPERTY_ONESHOT_DISCONNECT, KSPROPSETID_BtAudio,
+                KSPROPERTY_ONESHOT_DISCONNECT, KSPROPERTY_ONESHOT_RECONNECT, KSPROPSETID_BtAudio,
             },
         },
         Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData},
@@ -788,10 +788,27 @@ fn find_bt_audio_filters(
 /// HRESULT_FROM_WIN32(ERROR_NOT_FOUND) = no BT audio filter for that address. Synchronous, may take up to a few
 /// hundred ms; call off the UI thread.
 pub fn send_oneshot(address: u64, property_id: KSPROPERTY_BTAUDIO, hands_free_only: bool) -> i32 {
+    send_oneshot_to(address, property_id, hands_free_only, false)
+}
+
+/// What `send_oneshot` and `connect_stereo_audio` return when the pair has no BT audio filter to send to.
+pub const NO_AUDIO_FILTER: i32 = 0x8007_0490u32 as i32; // HRESULT_FROM_WIN32(ERROR_NOT_FOUND)
+
+/// KSPROPERTY_ONESHOT_RECONNECT on the pair's stereo (A2DP) filters only: asks Windows to open the pair's stereo audio
+/// itself. Unlike `reconnect_a2dp` it leaves the device and its outputs in place. Same return semantics as
+/// `send_oneshot`; the output shows as connected some time later (20 s seen), not when this returns.
+pub fn connect_stereo_audio(address: u64) -> i32 {
+    send_oneshot_to(address, KSPROPERTY_ONESHOT_RECONNECT, false, true)
+}
+
+fn send_oneshot_to(address: u64, property_id: KSPROPERTY_BTAUDIO, hands_free_only: bool, stereo_only: bool) -> i32 {
     let run = || -> windows::core::Result<i32> {
         ensure_mta()?;
         let enumerator = create_enumerator()?;
-        let filters = find_bt_audio_filters(&enumerator, address, hands_free_only)?;
+        let mut filters = find_bt_audio_filters(&enumerator, address, hands_free_only)?;
+        if stereo_only {
+            filters.retain(|filter| !filter.to_lowercase().contains(r"\\?\bthhfenum"));
+        }
         if filters.is_empty() {
             return Ok(hresult_from_win32(ERROR_NOT_FOUND).0);
         }

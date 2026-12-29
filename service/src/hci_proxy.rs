@@ -2579,6 +2579,54 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_avdtp_channel_is_forgotten() {
+        let proxy = HciProxy::new();
+        let link = Link::new(0x0001, 0x1122_3344_5566, false);
+        let mut st = proxy.lock();
+        st.add_link(link.clone());
+        // Windows opens a channel (its CID `local`) and the AirPods accept it with their CID `remote`.
+        let open = |st: &mut State, id: u8, local: u16, remote: u16| {
+            st.ls(&link).avdtp_requests.insert(id, local);
+            let mut s = vec![0x03, id, 8, 0];
+            s.extend_from_slice(&remote.to_le_bytes());
+            s.extend_from_slice(&local.to_le_bytes());
+            proxy.note_inbound_signaling_locked(st, &link, &s);
+        };
+        // Disconnection Request, DCID then SCID.
+        let disconnect = |dcid: u16, scid: u16| {
+            let mut s = vec![0x06, 9, 4, 0];
+            s.extend_from_slice(&dcid.to_le_bytes());
+            s.extend_from_slice(&scid.to_le_bytes());
+            s
+        };
+        let channels = |st: &State| st.ls_ref(&link).avdtp.as_ref().map(|a| (a.signal_remote, a.media_remote));
+
+        // A signaling channel that never got its media channel, closed by the AirPods: the pair opened next is a
+        // signaling and a media channel again, not the old session's media channel and a new session.
+        open(&mut st, 1, 0x0041, 0x0305);
+        proxy.note_inbound_signaling_locked(&mut st, &link, &disconnect(0x0041, 0x0305));
+        assert_eq!(channels(&st), None);
+        open(&mut st, 2, 0x0044, 0x0704);
+        open(&mut st, 3, 0x0045, 0x0805);
+        assert_eq!(channels(&st), Some((0x0704, 0x0805)));
+
+        // Windows closes the media channel: the session stays, without a stream, and takes the next channel as media.
+        st.ls(&link).avdtp.as_mut().unwrap().streaming = true;
+        st.ls(&link).avdtp.as_mut().unwrap().windows_streaming = true;
+        crate::hci_proxy_avdtp::note_windows_signaling_locked(&mut st, &link, &disconnect(0x0805, 0x0045));
+        let a = st.ls_ref(&link).avdtp.as_ref().unwrap();
+        assert_eq!((a.signal_remote, a.media_remote, a.streaming, a.windows_streaming), (0x0704, 0, false, false));
+        open(&mut st, 4, 0x0046, 0x0904);
+        assert_eq!(channels(&st), Some((0x0704, 0x0904)));
+
+        // Another channel's Disconnection Request changes nothing; the signaling channel's ends the session.
+        crate::hci_proxy_avdtp::note_windows_signaling_locked(&mut st, &link, &disconnect(0x0F00, 0x0050));
+        assert_eq!(channels(&st), Some((0x0704, 0x0904)));
+        crate::hci_proxy_avdtp::note_windows_signaling_locked(&mut st, &link, &disconnect(0x0704, 0x0044));
+        assert_eq!(channels(&st), None);
+    }
+
+    #[test]
     fn pairing_secrets_are_never_logged() {
         for opcode in [0x040B, 0x040D, 0x042E, 0x0430, 0x0445, 0x0C11, 0x2017, 0x2027] {
             assert!(carries_key(opcode), "0x{opcode:04X}");

@@ -102,6 +102,14 @@ impl HciProxy {
             ls.dropping_pdu = u16_at(payload, 0) as usize + 4 > payload.len();
             return true;
         }
+        if cid == a.signal_remote && data.len() >= 4 && (data[0] & 0x0F) == 0x03 && (data[1] & 0x3F) == AVDTP_SET_CONFIGURATION {
+            // AirPods Max set two AAC object types in the configuration they send on a link they made, which Windows
+            // rejects (0xD6); Windows opens its own stream some seconds later.
+            log::info(
+                "a2dp",
+                format!("{:012X}: Windows rejected the AirPods' stream configuration, error 0x{:02X}", link.address, data[3]),
+            );
+        }
         if cid != a.signal_remote || data.len() < 2 || (data[0] & 0x0F) != 0 {
             // Not a single-packet AVDTP command.
             return false;
@@ -146,6 +154,10 @@ impl HciProxy {
         let code = sig[0];
         let id = sig[1];
         let d = &sig[4..];
+        if code == 0x06 {
+            // The AirPods close a channel (DCID, SCID): SCID is their end.
+            close_avdtp_channel(st, link, u16_at(d, 2));
+        }
         let ls = st.ls(link);
         if code == 0x03 && ls.avdtp_requests.contains_key(&id) {
             // Connection Response to Windows' request: DCID is the AirPods' end. A pending one (result 1) is followed by
@@ -272,7 +284,7 @@ impl HciProxy {
 }
 
 // L2CAP Connection Request / Response from Windows: which channels carry AVDTP (signaling first, then media).
-fn note_windows_signaling_locked(st: &mut State, link: &Link, sig: &[u8]) {
+pub(crate) fn note_windows_signaling_locked(st: &mut State, link: &Link, sig: &[u8]) {
     let mut at = 0usize;
     while at + 4 <= sig.len() {
         let code = sig[at];
@@ -284,8 +296,31 @@ fn note_windows_signaling_locked(st: &mut State, link: &Link, sig: &[u8]) {
         } else if code == 0x03 && d.len() >= 8 && u16_at(d, 4) == 0 && st.ls(link).avdtp_incoming.remove(&u16_at(d, 2)) {
             // Windows accepted the AirPods' AVDTP channel: DCID is Windows' end, SCID theirs.
             add_avdtp_channel(st, link, u16_at(d, 0), u16_at(d, 2));
+        } else if code == 0x06 && d.len() >= 4 {
+            // Windows closes a channel (DCID, SCID): DCID is the AirPods' end.
+            close_avdtp_channel(st, link, u16_at(d, 0));
         }
         at += 4 + length;
+    }
+}
+
+// A Disconnection Request for an AVDTP channel, from either side. A closed signaling channel ends the stream session and
+// a closed media channel leaves it without a stream: otherwise the next channel opened would be taken for the missing
+// half of a session that is gone (a signaling channel for its media channel, and the other way round from then on).
+fn close_avdtp_channel(st: &mut State, link: &Link, remote: u16) {
+    let ls = st.ls(link);
+    let Some(a) = ls.avdtp.as_mut() else { return };
+    if remote == 0 {
+        return;
+    }
+    if remote == a.signal_remote {
+        ls.avdtp = None;
+        log::info("a2dp", format!("{:012X}: AVDTP signaling 0x{remote:04X} closed", link.address));
+    } else if remote == a.media_remote {
+        a.media_remote = 0;
+        a.streaming = false;
+        a.windows_streaming = false;
+        log::info("a2dp", format!("{:012X}: AVDTP media 0x{remote:04X} closed", link.address));
     }
 }
 
